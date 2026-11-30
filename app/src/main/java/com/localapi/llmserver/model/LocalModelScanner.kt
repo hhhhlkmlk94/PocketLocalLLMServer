@@ -49,7 +49,7 @@ object LocalModelScanner {
         }
 
         val uniqueFiles = discoveredFiles
-            .distinctBy { runCatching { it.canonicalPath }.getOrElse { it.absolutePath } }
+            .distinctBy { file -> runCatching { file.canonicalPath }.getOrElse { file.absolutePath } }
             .filter { it.isFile && it.length() > 0L }
 
         val grouped = linkedMapOf<String, MutableList<File>>()
