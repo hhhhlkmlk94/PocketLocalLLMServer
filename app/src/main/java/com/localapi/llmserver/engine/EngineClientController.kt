@@ -202,7 +202,9 @@ class EngineClientController(
             _scanningModels.value = false
 
             val currentSelected = _settings.value.selectedModelPath
-            if (currentSelected.isBlank() && scanned.isNotEmpty()) {
+            if (folders.isEmpty() && currentSelected.isNotEmpty()) {
+                updateSettings { it.copy(selectedModelPath = "") }
+            } else if ((currentSelected.isBlank() || scanned.none { it.primaryFilePath == currentSelected }) && scanned.isNotEmpty()) {
                 val first = scanned.first()
                 updateSettings {
                     it.copy(
@@ -277,6 +279,7 @@ class EngineClientController(
             "auto"
         }
 
+        val bmoeScanDir = File(cur.selectedModelPath).parent.orEmpty()
         val config = ServerLaunchConfig(
             engine = cur.engineKind,
             modelPath = cur.selectedModelPath,
@@ -286,6 +289,8 @@ class EngineClientController(
             portFilePath = portFile.absolutePath,
             bmoeDataDir = bmoeDataDir.absolutePath,
             bmoeModelsDir = bmoeModelsDir.absolutePath,
+            bmoeScanDir = bmoeScanDir,
+            isMoeModel = selectedModel?.isMoe ?: true,
             selectedDevice = autoDevice,
             nGpuLayers = if (autoDevice == "none") 0 else 99,
             contextSize = cur.contextSize,

@@ -67,17 +67,24 @@ class LaunchArgsBuilderTest {
     @Test
     fun buildsBmoeStreamingArgsWithAutoPlannerAndStrictAuth() {
         val cfg = baseConfig(EngineKind.BMOE).copy(
+            bmoeScanDir = "/sdcard/Models",
+            isMoeModel = true,
             kvCacheType = KvCacheType.Q8_0
         )
         val result = LaunchArgsBuilder.build(cfg)
 
         assertEquals(KvCacheType.Q8_0, result.effectiveKvCacheType)
         assertTrue(result.args.contains("--moe-stream"))
+        assertTrue(result.args.contains("--scan-dir"))
+        assertEquals("/sdcard/Models", result.args[result.args.indexOf("--scan-dir") + 1])
         assertTrue(result.args.contains("--chat-only"))
         assertTrue(result.args.contains("--no-isolated-probes"))
         assertTrue(result.args.contains("--autoload"))
         assertTrue(result.args.contains("--auto"))
         assertFalse(result.args.contains(cfg.apiKey))
+
+        val nonMoeResult = LaunchArgsBuilder.build(cfg.copy(isMoeModel = false))
+        assertFalse(nonMoeResult.args.contains("--moe-stream"))
     }
 
     @Test(expected = IllegalArgumentException::class)

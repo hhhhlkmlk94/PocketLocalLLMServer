@@ -6,7 +6,6 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import com.localapi.llmserver.engine.EngineKind
-import com.localapi.llmserver.model.LocalModelScanner
 import java.io.File
 import java.security.KeyStore
 import java.security.SecureRandom
@@ -31,12 +30,10 @@ class ServerPreferences(context: Context) {
 
     fun load(): PersistedSettings {
         val key = ensureApiKey()
-        val storedFolders = prefs.getStringSet(KEY_SCAN_FOLDERS, null)
-        val folders = if (storedFolders.isNullOrEmpty()) {
-            LocalModelScanner.defaultScanFolders()
-        } else {
-            storedFolders.toList().sorted()
-        }
+        val folders = prefs.getStringSet(KEY_SCAN_FOLDERS, emptySet())
+            .orEmpty()
+            .filter { it.isNotBlank() }
+            .sorted()
 
         return PersistedSettings(
             engineKind = EngineKind.fromId(prefs.getString(KEY_ENGINE, EngineKind.LLAMA_CPP.id)),
@@ -149,7 +146,7 @@ class ServerPreferences(context: Context) {
         private const val KEY_MODEL_PATH = "selected_model_path"
         private const val KEY_PORT = "port"
         private const val KEY_CTX = "context_size"
-        private const val KEY_SCAN_FOLDERS = "scan_folders"
+        private const val KEY_SCAN_FOLDERS = "scan_folders_v2"
 
         fun generateRandomApiKey(): String {
             val bytes = ByteArray(18)

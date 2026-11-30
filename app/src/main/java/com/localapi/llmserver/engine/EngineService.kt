@@ -295,14 +295,14 @@ class EngineService : Service() {
                 )
                 val rc = try {
                     when (engine) {
-                        EngineKind.LLAMA_CPP -> NativeEngineBridge.nativeStartLlamaServer(
+                        EngineKind.LLAMA_CPP -> NativeEngineBridge.startLlamaServer(
                             nativeDir,
                             dspDir,
                             cacheDir,
                             nativeLogFd,
                             args
                         )
-                        EngineKind.BMOE -> NativeEngineBridge.nativeStartBmoeServer(
+                        EngineKind.BMOE -> NativeEngineBridge.startBmoeServer(
                             nativeDir,
                             dspDir,
                             cacheDir,
@@ -339,6 +339,12 @@ class EngineService : Service() {
         pollReadinessAsync(port, apiKey, engine, modelName)
     }
 
+    private sealed interface HealthProbeStatus {
+        data object Ready : HealthProbeStatus
+        data object Loading : HealthProbeStatus
+        data class Failed(val reason: String) : HealthProbeStatus
+    }
+
     private fun pollReadinessAsync(
         port: Int,
         apiKey: String,
@@ -346,17 +352,26 @@ class EngineService : Service() {
         modelName: String
     ) {
         ioExecutor.execute {
-            val deadlineMs = System.currentTimeMillis() + 180_000L
+            val deadlineMs = System.currentTimeMillis() + 300_000L
             while (!stopRequested.get() && currentState.get() == ServerState.STARTING) {
                 if (engineWorkerThread == null) return@execute
                 if (System.currentTimeMillis() > deadlineMs) {
-                    updateState(ServerState.ERROR, "等待本地 API 端口就绪超时")
+                    updateState(ServerState.ERROR, "等待模型加载就绪超时")
                     return@execute
                 }
-                if (checkLoopbackHttpReady(port, apiKey)) {
-                    updateState(ServerState.RUNNING, "运行中 · 127.0.0.1:$port")
-                    updateNotification("${modelName.ifBlank { engine.shortLabel }} · 127.0.0.1:$port")
-                    return@execute
+                when (val status = probeHealthStatus(port, apiKey)) {
+                    HealthProbeStatus.Ready -> {
+                        updateState(ServerState.RUNNING, "运行中 · 127.0.0.1:$port")
+                        updateNotification("${modelName.ifBlank { engine.shortLabel }} · 127.0.0.1:$port")
+                        return@execute
+                    }
+                    is HealthProbeStatus.Failed -> {
+                        appendAndBroadcastLog("[EngineService] 模型加载失败: ${status.reason}")
+                        updateState(ServerState.ERROR, status.reason)
+                        updateNotification("模型加载失败")
+                        return@execute
+                    }
+                    HealthProbeStatus.Loading -> Unit
                 }
                 try {
                     Thread.sleep(350L)
@@ -367,14 +382,9 @@ class EngineService : Service() {
         }
     }
 
-    private fun checkLoopbackHttpReady(port: Int, apiKey: String): Boolean {
-        if (probeEndpoint("http://127.0.0.1:$port/v1/models", apiKey)) return true
-        return probeEndpoint("http://127.0.0.1:$port/health", apiKey)
-    }
-
-    private fun probeEndpoint(urlString: String, apiKey: String): Boolean {
+    private fun probeHealthStatus(port: Int, apiKey: String): HealthProbeStatus {
         return runCatching {
-            val conn = (URL(urlString).openConnection() as HttpURLConnection).apply {
+            val conn = (URL("http://127.0.0.1:$port/health").openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
                 connectTimeout = 600
                 readTimeout = 600
@@ -383,11 +393,26 @@ class EngineService : Service() {
                 }
             }
             try {
-                conn.responseCode == 200
+                val code = conn.responseCode
+                when (code) {
+                    200 -> HealthProbeStatus.Ready
+                    503 -> {
+                        val errBody = conn.errorStream?.bufferedReader()?.readText().orEmpty()
+                        if (errBody.isBlank() || errBody.contains("loading", ignoreCase = true)) {
+                            HealthProbeStatus.Loading
+                        } else {
+                            val msg = runCatching {
+                                JSONObject(errBody).optJSONObject("error")?.optString("message")
+                            }.getOrNull()?.takeIf { it.isNotBlank() } ?: errBody.take(180)
+                            HealthProbeStatus.Failed(msg)
+                        }
+                    }
+                    else -> HealthProbeStatus.Loading
+                }
             } finally {
                 conn.disconnect()
             }
-        }.getOrDefault(false)
+        }.getOrDefault(HealthProbeStatus.Loading)
     }
 
     private fun initiateGracefulStop(killProcessWhenDone: Boolean) {
@@ -399,8 +424,8 @@ class EngineService : Service() {
         ioExecutor.execute {
             runCatching {
                 when (engine) {
-                    EngineKind.LLAMA_CPP -> NativeEngineBridge.nativeStopLlamaServer()
-                    EngineKind.BMOE -> NativeEngineBridge.nativeStopBmoeServer()
+                    EngineKind.LLAMA_CPP -> NativeEngineBridge.stopLlamaServer()
+                    EngineKind.BMOE -> NativeEngineBridge.stopBmoeServer()
                     null -> Unit
                 }
             }

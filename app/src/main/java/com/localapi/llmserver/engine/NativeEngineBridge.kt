@@ -28,6 +28,8 @@ object NativeEngineBridge {
         }
         if (withLlama && !llamaLoaded) {
             System.loadLibrary("llama")
+            runCatching { System.loadLibrary("mtmd") }
+            runCatching { System.loadLibrary("llama-common") }
             llamaLoaded = true
         }
     }
@@ -45,6 +47,7 @@ object NativeEngineBridge {
     fun ensureLlamaServerLoaded() {
         loadCommonDeps(withLlama = true)
         if (!llamaSrvLoaded) {
+            runCatching { System.loadLibrary("llama-server-impl") }
             System.loadLibrary("llama_srv_jni")
             llamaSrvLoaded = true
         }
@@ -70,6 +73,40 @@ object NativeEngineBridge {
                 devices = emptyList(),
                 rawError = "${err.javaClass.simpleName}: ${err.message}"
             )
+        }
+    }
+
+    fun startLlamaServer(
+        nativeDir: String,
+        dspDir: String,
+        cacheDir: String,
+        logFd: Int,
+        args: Array<String>
+    ): Int {
+        ensureLlamaServerLoaded()
+        return nativeStartLlamaServer(nativeDir, dspDir, cacheDir, logFd, args)
+    }
+
+    fun stopLlamaServer() {
+        if (llamaSrvLoaded) {
+            nativeStopLlamaServer()
+        }
+    }
+
+    fun startBmoeServer(
+        nativeDir: String,
+        dspDir: String,
+        cacheDir: String,
+        logFd: Int,
+        args: Array<String>
+    ): Int {
+        ensureBmoeServerLoaded()
+        return nativeStartBmoeServer(nativeDir, dspDir, cacheDir, logFd, args)
+    }
+
+    fun stopBmoeServer() {
+        if (bmoeSrvLoaded) {
+            nativeStopBmoeServer()
         }
     }
 
@@ -105,13 +142,13 @@ object NativeEngineBridge {
         return ProbeResult(registries = regs, devices = devices)
     }
 
-    external fun nativeListDevices(
+    private external fun nativeListDevices(
         nativeDir: String,
         dspDir: String,
         cacheDir: String
     ): String
 
-    external fun nativeStartLlamaServer(
+    private external fun nativeStartLlamaServer(
         nativeDir: String,
         dspDir: String,
         cacheDir: String,
@@ -119,9 +156,9 @@ object NativeEngineBridge {
         args: Array<String>
     ): Int
 
-    external fun nativeStopLlamaServer()
+    private external fun nativeStopLlamaServer()
 
-    external fun nativeStartBmoeServer(
+    private external fun nativeStartBmoeServer(
         nativeDir: String,
         dspDir: String,
         cacheDir: String,
@@ -129,5 +166,5 @@ object NativeEngineBridge {
         args: Array<String>
     ): Int
 
-    external fun nativeStopBmoeServer()
+    private external fun nativeStopBmoeServer()
 }

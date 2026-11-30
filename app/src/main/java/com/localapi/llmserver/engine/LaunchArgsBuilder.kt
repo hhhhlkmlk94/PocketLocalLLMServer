@@ -127,7 +127,7 @@ object LaunchArgsBuilder {
         require(config.bmoeDataDir.isNotBlank()) { "bmoe-server 缺少数据目录" }
         require(config.bmoeModelsDir.isNotBlank()) { "bmoe-server 缺少模型目录" }
 
-        return listOf(
+        val args = mutableListOf(
             "-m", config.modelPath,
             "--host", "127.0.0.1",
             "--port", config.port.toString(),
@@ -139,11 +139,17 @@ object LaunchArgsBuilder {
             "--no-isolated-probes",
             "--autoload",
             if (config.bmoeAutoPlan) "--auto" else "--no-auto",
-            "--moe-stream",
             "-c", config.contextSize.toString(),
             "-t", config.threads.toString(),
             "-ctk", effectiveKv.cliValue,
             "-ctv", effectiveKv.cliValue
         )
+        if (config.bmoeScanDir.isNotBlank()) {
+            args += listOf("--scan-dir", config.bmoeScanDir)
+        }
+        if (config.isMoeModel) {
+            args += "--moe-stream"
+        }
+        return args
     }
 }

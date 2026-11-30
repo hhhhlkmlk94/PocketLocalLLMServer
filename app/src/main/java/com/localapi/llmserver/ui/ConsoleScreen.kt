@@ -301,9 +301,12 @@ fun ConsoleScreen(
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         TextButton(enabled = !configLocked, onClick = onPickFolder) {
-                            Text("+ 添加目录")
+                            Text("+ 指定目录")
                         }
-                        TextButton(enabled = !scanningModels, onClick = onRescanModels) {
+                        TextButton(
+                            enabled = !scanningModels && settings.scanFolders.isNotEmpty(),
+                            onClick = onRescanModels
+                        ) {
                             Text(if (scanningModels) "扫描中…" else "重新扫描")
                         }
                     }
@@ -323,9 +326,15 @@ fun ConsoleScreen(
                     }
                 }
 
-                if (models.isEmpty()) {
+                if (settings.scanFolders.isEmpty()) {
                     Text(
-                        text = "当前目录未扫描到 .gguf 文件。请将模型放到 /sdcard/Models（多文件分片建议放在同一子文件夹下），或点击「+ 添加目录」。",
+                        text = "尚未指定模型目录（不会自动全盘搜索）。请点击右上角「+ 指定目录」选择放置 GGUF 模型的文件夹。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else if (models.isEmpty()) {
+                    Text(
+                        text = "当前指定目录中未找到 .gguf 文件。请将模型放入已选目录（多文件分片可放同级或子文件夹），或再添加其他目录。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

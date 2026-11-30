@@ -6,17 +6,7 @@ import android.provider.DocumentsContract
 import java.io.File
 
 object LocalModelScanner {
-    private const val MAX_SCAN_DEPTH = 4
-
-    fun defaultScanFolders(): List<String> {
-        val extRoot = Environment.getExternalStorageDirectory()
-        return listOf(
-            File(extRoot, "Models").absolutePath,
-            File(extRoot, "Download").absolutePath,
-            File(extRoot, "LLM").absolutePath,
-            File(extRoot, "Documents/Models").absolutePath
-        )
-    }
+    private const val MAX_SCAN_DEPTH = 2
 
     fun resolveTreeUriToPath(treeUri: Uri): String? {
         if (treeUri.authority != "com.android.externalstorage.documents") return null

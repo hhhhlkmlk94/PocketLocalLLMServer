@@ -80,6 +80,8 @@ data class ServerLaunchConfig(
     val portFilePath: String,
     val bmoeDataDir: String,
     val bmoeModelsDir: String,
+    val bmoeScanDir: String = "",
+    val isMoeModel: Boolean = true,
     val selectedDevice: String = "auto",
     val nGpuLayers: Int = 99,
     val contextSize: Int = 8192,
