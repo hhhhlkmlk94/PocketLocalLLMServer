@@ -1,37 +1,24 @@
-# PocketLocalLLMServer
+# PocketLocalLLMServer（本地大模型 API 服务）
 
-A pure local on-device **OpenAI-compatible LLM text API server** for Android, built for **OnePlus 13T (Snapdragon 8 Elite / SM8750, 16 GB LPDDR5X, Hexagon NPU + Adreno 830 GPU + Oryon CPU)**.
+面向 **一加 13T（骁龙 8 Elite / SM8750，16 GB LPDDR5X，Hexagon NPU + Adreno 830 GPU + Oryon CPU）** 的纯本地 OpenAI 兼容文本 LLM API 服务端。
 
-## Key Design Choices
+## 设计特点
 
-- **Pure Text LLM API Server (`127.0.0.1:<port>`)**: No built-in chat UI, no model downloader, no vision/`mmproj`, no embeddings, no RAG/TTS/ASR bloat.
-- **Dual-Engine Native Routing**:
-  - `llama-server` (`Helldez/llama.cpp` `llama-server-impl`): Fast dense models (<= 9B-14B) via **Hexagon HTP NPU** (`libggml-hexagon.so` + `libggml-htp-v*.so`), **Adreno OpenCL**, **Vulkan**, or **Oryon ARMv9 CPU**.
-  - `bmoe-server` (`Helldez/BigMoeOnEdge` `bmoe_server`): Oversized 26B-35B+ **MoE models (> 16 GB RAM)** via `O_DIRECT` expert streaming, `AHardwareBuffer`/pinned dense weights, and bounded `MADV_FREE` expert cache.
-- **Process-Isolated `:engine` Service (`EngineService`)**:
-  - Declares `<uses-native-library android:name="libcdsprpc.so" android:required="false" />` and `<uses-native-library android:name="libOpenCL.so" android:required="false" />` so the Zygote-spawned `:engine` process obtains `sphal` linker access to Qualcomm FastRPC & Adreno OpenCL drivers without bundling vendor `.so` files.
-  - On-demand start (`START_NOT_STICKY` + `foregroundServiceType="specialUse"` + `PARTIAL_WAKE_LOCK`) and clean one-tap Stop (`Process.killProcess` after graceful native shutdown) returning 100% physical RAM immediately.
-- **Mandatory API Key Authentication**:
-  - Auto-generates an `sk-local-...` key protected by Android KeyStore AES/GCM (`ServerPreferences`) or accepts a custom >= 8-char key.
-  - Passes keys exclusively through a `0600` private file (`--api-key-file`), never raw CLI `argv`, and redacts keys from UI logs (`LogRedactor`).
-- **Hexagon NPU Guardrails**:
-  - Stages unstripped `libggml-htp-v73.so`..`v81.so` DSP skels under `assets/hexagon/` -> `filesDir/hexagon-dsp/` with `ADSP_LIBRARY_PATH` and `GGML_HEXAGON_HOSTBUF=0`.
-  - Automatically clamps `Q4_0` KV cache to `Q8_0` when `HTP*` NPU execution is targeted.
+- **全中文极简控制台**：仅保留模型选择、引擎模式（`llama-server` / `bmoe-server`）、上下文长度、本机端口与 API Key；采样参数全部交由第三方 OpenAI 客户端控制，硬件协同全自动调度。
+- **双原生引擎 + `:engine` 独立进程隔离**：
+  - `llama-server`：面向常规轻量模型，全常驻内存并自动协同 Hexagon NPU（`HTP0`）/ Adreno OpenCL GPU / Vulkan / CPU。
+  - `bmoe-server`：面向电脑端多文件超内存 MoE 模型（支持自动合并与校验 `-00001-of-0000N.gguf` 分片完整性），自动启用 `NPU` 预填充 + `CPU` 流式专家解码协同及 `MADV_FREE` 动态缓存规划。
+- **用完即关、全量回收内存**：`specialUse` 前台服务 + `PARTIAL_WAKE_LOCK` 避免切往客户端时被系统冻结；点击停止或通知栏按钮后安全停止原生服务并退出 `:engine` 进程，立即释放全部物理内存。
+- **无模型下载器 + 强制 Key 鉴权**：不提供在线下载，仅扫描本地存储 `.gguf`；API Key 经由 `AndroidKeyStore` 加密持久化，通过 `0600` 权限文件（`--api-key-file`）传入原生层且日志自动脱敏。
 
-## Local OpenAI Client Setup
+## 本地客户端接入
 
-Connect any local Android OpenAI client app (Chatbox, Cherry Studio, RikkaHub, etc.) to:
+在你的本地 OpenAI 客户端（如 Chatbox、Cherry Studio、RikkaHub 等）填入：
 
-- **Base URL**: `http://127.0.0.1:8765/v1` (or your configured port)
-- **API Key**: Copy from the Console tab (`Authorization: Bearer <key>`)
-- **Endpoints**: `GET /v1/models`, `POST /v1/chat/completions` (SSE `stream: true` & non-streaming)
+- **Base URL**：`http://127.0.0.1:8765/v1`
+- **API Key**：在 App 控制台一键复制
+- **模型列表**：从客户端点击刷新 `/v1/models` 后直接选择当前加载的模型即可。
 
-## Building the APK (GitHub Actions CI)
+## 云端编译
 
-Push this repository to GitHub and trigger **Build PocketLocalLLMServer APK** (`.github/workflows/build-apk.yml`):
-
-1. `unit-test` runs `gradle --no-daemon testDebugUnitTest` (GGUF v2/v3 parser, launch args builder, custom flag sanitizer, log redactor).
-2. `native` runs `scripts/ci/build-native.sh` inside `ghcr.io/snapdragon-toolchain/arm64-android` (NDK + Hexagon SDK) to compile `libprobe_jni.so`, `libllama_srv_jni.so`, `libbmoe_srv_jni.so`, dynamic `ggml` CPU/Hexagon/OpenCL/Vulkan backends, and Hexagon DSP skels (`htp-v73`..`v81`) with 16 KB ELF alignment.
-3. `apk` downloads the verified native payload, checks 16 KB `PT_LOAD` alignment and banned link-time `libOpenCL.so` absence, and builds Release & Debug APKs (`pocket-local-llm-server-apks`).
-
-Optional release signing secrets: `RELEASE_KEYSTORE_B64`, `RELEASE_KEYSTORE_PASSWORD`, `RELEASE_KEY_ALIAS`, `RELEASE_KEY_PASSWORD`. Without them, CI signs with the debug key cleanly.
+推送至 GitHub 后由 [build-apk.yml](.github/workflows/build-apk.yml) 自动执行 `unit-test` -> `native`（缓存/交叉编译 `arm64-v8a` + Hexagon DSP skels）-> `apk` 构建 Release 与 Debug APK。

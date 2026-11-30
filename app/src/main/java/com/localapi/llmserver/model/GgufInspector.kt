@@ -17,7 +17,8 @@ data class GgufModelInfo(
     val quantizationLabel: String,
     val fileSizeBytes: Long,
     val totalSizeBytes: Long,
-    val shardCount: Int,
+    val foundShardCount: Int,
+    val expectedShardCount: Int,
     val contextLength: Int?,
     val blockCount: Int?,
     val headCountKv: Int?,
@@ -30,12 +31,26 @@ data class GgufModelInfo(
     val isMoe: Boolean
         get() = (expertCount ?: 0) > 0
 
+    val isMultiFile: Boolean
+        get() = expectedShardCount > 1 || foundShardCount > 1
+
+    val isCompleteShards: Boolean
+        get() = foundShardCount >= expectedShardCount
+
+    /**
+     * Heuristic fit check for OnePlus 13T 16GB RAM:
+     * - Large MoE models (>= 9 GiB or multi-file MoE >= 8 GiB) route to bmoe-server streaming.
+     * - Smaller/dense models route to llama-server full resident execution.
+     */
     val recommendedEngine: EngineKind
         get() = when {
-            totalSizeBytes >= 10L * 1024L * 1024L * 1024L -> EngineKind.BMOE
             isMoe && totalSizeBytes >= 8L * 1024L * 1024L * 1024L -> EngineKind.BMOE
+            totalSizeBytes >= 10L * 1024L * 1024L * 1024L -> EngineKind.BMOE
             else -> EngineKind.LLAMA_CPP
         }
+
+    val isOversizedNonMoe: Boolean
+        get() = !isMoe && totalSizeBytes >= 10L * 1024L * 1024L * 1024L
 
     fun estimateKvCacheMb(ctx: Int, kvType: KvCacheType): Int? {
         val layers = blockCount ?: return null
@@ -68,7 +83,7 @@ object GgufInspector {
     private const val TYPE_INT64 = 11
     private const val TYPE_FLOAT64 = 12
 
-    private val splitSuffixRegex = Regex("^(.+)-(\\d{5})-of-(\\d{5})\\.gguf$", RegexOption.IGNORE_CASE)
+    private val splitSuffixRegex = Regex("^(.+)-(\\d{4,5})-of-(\\d{4,5})\\.gguf$", RegexOption.IGNORE_CASE)
     private val filenameQuantRegex = Regex("(?i)(?:^|[-_.])((?:I?Q\\d_[0-9A-Z_]+)|F16|BF16|F32|MXFP4|TQ[0-9_]+)(?:[-_.]|$)")
 
     data class SplitShard(val baseKey: String, val index: Int, val total: Int)
@@ -77,19 +92,33 @@ object GgufInspector {
         val match = splitSuffixRegex.matchEntire(fileName) ?: return null
         val index = match.groupValues[2].toIntOrNull() ?: return null
         val total = match.groupValues[3].toIntOrNull() ?: return null
+        if (total <= 0) return null
         return SplitShard(match.groupValues[1], index, total)
     }
 
-    fun inspectFile(file: File, allShardsTotalBytes: Long = file.length(), shardCount: Int = 1): GgufModelInfo {
+    fun inspectFile(
+        file: File,
+        allShardsTotalBytes: Long = file.length(),
+        foundShardCount: Int = 1,
+        expectedShardCount: Int = 1
+    ): GgufModelInfo {
         if (!file.isFile || file.length() < 24L) {
-            return invalidFallback(file, allShardsTotalBytes, shardCount)
+            return invalidFallback(file, allShardsTotalBytes, foundShardCount, expectedShardCount)
         }
         return runCatching {
             file.inputStream().buffered(64 * 1024).use { stream ->
-                inspectStream(stream, file.absolutePath, file.name, file.length(), allShardsTotalBytes, shardCount)
+                inspectStream(
+                    input = stream,
+                    primaryPath = file.absolutePath,
+                    fileName = file.name,
+                    fileSizeBytes = file.length(),
+                    totalSizeBytes = allShardsTotalBytes,
+                    foundShardCount = foundShardCount,
+                    expectedShardCount = expectedShardCount
+                )
             }
         }.getOrElse {
-            invalidFallback(file, allShardsTotalBytes, shardCount)
+            invalidFallback(file, allShardsTotalBytes, foundShardCount, expectedShardCount)
         }
     }
 
@@ -99,21 +128,22 @@ object GgufInspector {
         fileName: String,
         fileSizeBytes: Long,
         totalSizeBytes: Long = fileSizeBytes,
-        shardCount: Int = 1
+        foundShardCount: Int = 1,
+        expectedShardCount: Int = 1
     ): GgufModelInfo {
         val reader = LeReader(if (input is BufferedInputStream) input else BufferedInputStream(input, 32 * 1024))
         val magic = reader.readInt32()
         if (magic != GGUF_MAGIC) {
-            return invalidFallback(File(primaryPath), totalSizeBytes, shardCount, fileName, fileSizeBytes)
+            return invalidFallback(File(primaryPath), totalSizeBytes, foundShardCount, expectedShardCount, fileName, fileSizeBytes)
         }
         val version = reader.readUInt32()
         if (version !in 2L..3L) {
-            return invalidFallback(File(primaryPath), totalSizeBytes, shardCount, fileName, fileSizeBytes)
+            return invalidFallback(File(primaryPath), totalSizeBytes, foundShardCount, expectedShardCount, fileName, fileSizeBytes)
         }
         reader.readInt64() // tensor_count
         val kvCount = reader.readInt64()
         if (kvCount < 0 || kvCount > MAX_KV_COUNT) {
-            return invalidFallback(File(primaryPath), totalSizeBytes, shardCount, fileName, fileSizeBytes)
+            return invalidFallback(File(primaryPath), totalSizeBytes, foundShardCount, expectedShardCount, fileName, fileSizeBytes)
         }
 
         var generalArch: String? = null
@@ -121,7 +151,7 @@ object GgufInspector {
         var fileType: Int? = null
         val archInts = mutableMapOf<String, Int>()
         val genericKvInts = mutableMapOf<String, Int>()
-        var detectedShards: Int? = null
+        var headerSplitCount: Int? = null
 
         for (i in 0 until kvCount) {
             val key = reader.readStringBounded(MAX_KEEP_STRING_BYTES)
@@ -137,7 +167,7 @@ object GgufInspector {
                     fileType = reader.readAnyInt(vtype)?.toInt()
                 }
                 key == "split.count" && isIntType(vtype) -> {
-                    detectedShards = reader.readAnyInt(vtype)?.toInt()
+                    headerSplitCount = reader.readAnyInt(vtype)?.toInt()
                 }
                 key != null && isIntType(vtype) && (
                     key.endsWith(".context_length") ||
@@ -167,6 +197,7 @@ object GgufInspector {
         val cleanName = generalName?.takeIf { it.isNotBlank() }
             ?: parseSplitShard(fileName)?.baseKey
             ?: fileName.removeSuffix(".gguf")
+        val finalExpectedShards = maxOf(expectedShardCount, headerSplitCount ?: 1, foundShardCount)
 
         return GgufModelInfo(
             primaryFilePath = primaryPath,
@@ -175,7 +206,8 @@ object GgufInspector {
             quantizationLabel = quantLabel,
             fileSizeBytes = fileSizeBytes,
             totalSizeBytes = totalSizeBytes,
-            shardCount = maxOf(shardCount, detectedShards ?: 1),
+            foundShardCount = foundShardCount,
+            expectedShardCount = finalExpectedShards,
             contextLength = resolveInt("context_length"),
             blockCount = resolveInt("block_count"),
             headCountKv = resolveInt("attention.head_count_kv"),
@@ -190,17 +222,19 @@ object GgufInspector {
     private fun invalidFallback(
         file: File,
         totalSizeBytes: Long,
-        shardCount: Int,
+        foundShardCount: Int,
+        expectedShardCount: Int,
         fileName: String = file.name,
         fileSizeBytes: Long = file.length()
     ): GgufModelInfo = GgufModelInfo(
         primaryFilePath = file.absolutePath,
         displayName = parseSplitShard(fileName)?.baseKey ?: fileName.removeSuffix(".gguf"),
         architecture = "unknown",
-        quantizationLabel = detectQuantFromFileName(fileName) ?: "Unknown",
+        quantizationLabel = detectQuantFromFileName(fileName) ?: "未知",
         fileSizeBytes = fileSizeBytes,
         totalSizeBytes = totalSizeBytes,
-        shardCount = shardCount,
+        foundShardCount = foundShardCount,
+        expectedShardCount = maxOf(expectedShardCount, foundShardCount),
         contextLength = null,
         blockCount = null,
         headCountKv = null,

@@ -35,10 +35,6 @@ import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Isolated native inference host service running inside `android:process=":engine"`.
- *
- * Isolation guarantees:
- * 1) `sphal` linker namespace access to vendor libcdsprpc.so & libOpenCL.so via <uses-native-library>.
- * 2) Clean full-process teardown (`Process.killProcess`) on Stop so 100% physical RAM is freed.
  */
 class EngineService : Service() {
 
@@ -99,7 +95,7 @@ class EngineService : Service() {
     private var activeApiKey: String = ""
 
     @Volatile
-    private var lastStatusMessage: String = "Idle"
+    private var lastStatusMessage: String = "未启动"
 
     @Volatile
     private var engineWorkerThread: Thread? = null
@@ -123,8 +119,7 @@ class EngineService : Service() {
                     msg.replyTo?.let { clients -= it }
                 }
                 MSG_PROBE_DEVICES -> {
-                    val replyTo = msg.replyTo
-                    runHardwareProbeAsync(replyTo)
+                    runHardwareProbeAsync(msg.replyTo)
                 }
                 MSG_START_ENGINE -> {
                     val b = msg.data
@@ -151,22 +146,18 @@ class EngineService : Service() {
         ensureNotificationChannel()
     }
 
-    override fun onBind(intent: Intent?): IBinder? {
-        return incomingMessenger?.binder
-    }
+    override fun onBind(intent: Intent?): IBinder? = incomingMessenger?.binder
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
-            ACTION_STOP -> {
-                initiateGracefulStop(killProcessWhenDone = true)
-            }
+            ACTION_STOP -> initiateGracefulStop(killProcessWhenDone = true)
             ACTION_START -> {
                 val engine = EngineKind.fromId(intent.getStringExtra(EXTRA_ENGINE_ID))
                 val port = intent.getIntExtra(EXTRA_PORT, 8765)
                 val apiKey = intent.getStringExtra(EXTRA_API_KEY).orEmpty()
                 val modelName = intent.getStringExtra(EXTRA_MODEL_NAME).orEmpty()
                 val args = intent.getStringArrayExtra(EXTRA_ARGS) ?: emptyArray()
-                startForegroundCompat("Starting ${engine.shortLabel}…")
+                startForegroundCompat("正在通过 ${engine.shortLabel} 加载模型…")
                 startNativeEngine(engine, port, apiKey, modelName, args)
             }
         }
@@ -201,7 +192,7 @@ class EngineService : Service() {
                 JSONObject().apply {
                     put("regs", JSONArray())
                     put("devices", JSONArray())
-                    put("error", "Probe deferred while engine is running")
+                    put("error", "服务运行期间暂缓重复探测")
                 }.toString()
             } else {
                 val nativeDir = applicationInfo.nativeLibraryDir.orEmpty()
@@ -269,9 +260,9 @@ class EngineService : Service() {
             logHistory.clear()
         }
 
-        startForegroundCompat("Loading ${modelName.ifBlank { engine.shortLabel }}…")
+        startForegroundCompat("正在加载 ${modelName.ifBlank { engine.shortLabel }}…")
         acquireWakeLock()
-        updateState(ServerState.STARTING, "Loading model on ${engine.shortLabel}…")
+        updateState(ServerState.STARTING, "正在使用 ${engine.shortLabel} 加载模型…")
 
         val nativeDir = applicationInfo.nativeLibraryDir.orEmpty()
         val dspDir = HexagonRuntimeSetup.prepare(this)
@@ -300,7 +291,7 @@ class EngineService : Service() {
         val worker = Thread(
             {
                 appendAndBroadcastLog(
-                    "[EngineService] Starting ${engine.shortLabel} on 127.0.0.1:$port (PID=${Process.myPid()})"
+                    "[EngineService] 启动 ${engine.shortLabel} · 127.0.0.1:$port (PID=${Process.myPid()})"
                 )
                 val rc = try {
                     when (engine) {
@@ -320,23 +311,23 @@ class EngineService : Service() {
                         )
                     }
                 } catch (t: Throwable) {
-                    appendAndBroadcastLog("[EngineService] Native exception: ${t.message}")
+                    appendAndBroadcastLog("[EngineService] 原生进程异常: ${t.message}")
                     -1
                 }
 
-                appendAndBroadcastLog("[EngineService] ${engine.shortLabel} exited with code $rc")
+                appendAndBroadcastLog("[EngineService] ${engine.shortLabel} 已退出 (code=$rc)")
                 engineWorkerThread = null
                 releaseWakeLock()
 
                 if (stopRequested.get()) {
-                    updateState(ServerState.STOPPED, "Stopped")
+                    updateState(ServerState.STOPPED, "已停止 · 内存已释放")
                     stopForeground(STOP_FOREGROUND_REMOVE)
                     stopSelf()
                     mainHandler.postDelayed({ Process.killProcess(Process.myPid()) }, 150L)
                 } else {
-                    val lastErr = lastNonEmptyLogLine() ?: "Exited unexpectedly (code $rc)"
+                    val lastErr = lastNonEmptyLogLine() ?: "引擎异常退出（退出码 $rc）"
                     updateState(ServerState.ERROR, lastErr)
-                    updateNotification("Stopped with error ($rc)")
+                    updateNotification("引擎异常停止 (code=$rc)")
                     stopForeground(STOP_FOREGROUND_DETACH)
                 }
             },
@@ -357,15 +348,13 @@ class EngineService : Service() {
         ioExecutor.execute {
             val deadlineMs = System.currentTimeMillis() + 180_000L
             while (!stopRequested.get() && currentState.get() == ServerState.STARTING) {
-                if (engineWorkerThread == null) {
-                    return@execute
-                }
+                if (engineWorkerThread == null) return@execute
                 if (System.currentTimeMillis() > deadlineMs) {
-                    updateState(ServerState.ERROR, "Timed out waiting for API server readiness")
+                    updateState(ServerState.ERROR, "等待本地 API 端口就绪超时")
                     return@execute
                 }
                 if (checkLoopbackHttpReady(port, apiKey)) {
-                    updateState(ServerState.RUNNING, "Listening on 127.0.0.1:$port")
+                    updateState(ServerState.RUNNING, "运行中 · 127.0.0.1:$port")
                     updateNotification("${modelName.ifBlank { engine.shortLabel }} · 127.0.0.1:$port")
                     return@execute
                 }
@@ -379,8 +368,7 @@ class EngineService : Service() {
     }
 
     private fun checkLoopbackHttpReady(port: Int, apiKey: String): Boolean {
-        val modelsOk = probeEndpoint("http://127.0.0.1:$port/v1/models", apiKey)
-        if (modelsOk) return true
+        if (probeEndpoint("http://127.0.0.1:$port/v1/models", apiKey)) return true
         return probeEndpoint("http://127.0.0.1:$port/health", apiKey)
     }
 
@@ -404,7 +392,7 @@ class EngineService : Service() {
 
     private fun initiateGracefulStop(killProcessWhenDone: Boolean) {
         if (stopRequested.getAndSet(true)) return
-        updateState(ServerState.STOPPING, "Stopping engine & releasing RAM…")
+        updateState(ServerState.STOPPING, "正在关闭引擎并释放全部物理内存…")
 
         val engine = activeEngine
         val worker = engineWorkerThread
@@ -420,7 +408,7 @@ class EngineService : Service() {
                 runCatching { worker.join(2500L) }
             }
             releaseWakeLock()
-            updateState(ServerState.STOPPED, "Stopped")
+            updateState(ServerState.STOPPED, "已停止 · 内存已释放")
             mainHandler.post {
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()

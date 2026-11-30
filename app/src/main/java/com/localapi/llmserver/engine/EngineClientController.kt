@@ -65,7 +65,7 @@ class EngineClientController(
     private val _serverState = MutableStateFlow(ServerState.STOPPED)
     val serverState: StateFlow<ServerState> = _serverState.asStateFlow()
 
-    private val _statusMessage = MutableStateFlow("Idle · Ready to start")
+    private val _statusMessage = MutableStateFlow("未启动 · 准备就绪")
     val statusMessage: StateFlow<String> = _statusMessage.asStateFlow()
 
     private val _enginePid = MutableStateFlow<Int?>(null)
@@ -110,8 +110,7 @@ class EngineClientController(
                 }
                 EngineService.EVT_LOG_LINE -> {
                     val line = b.getString(EngineService.KEY_LOG_LINE) ?: return
-                    val updated = (_logs.value + line).takeLast(350)
-                    _logs.value = updated
+                    _logs.value = (_logs.value + line).takeLast(350)
                 }
                 EngineService.EVT_PROBE_RESULT -> {
                     _probingHardware.value = false
@@ -152,7 +151,7 @@ class EngineClientController(
             _enginePid.value = null
             if (_serverState.value == ServerState.STOPPING || _serverState.value == ServerState.RUNNING) {
                 _serverState.value = ServerState.STOPPED
-                _statusMessage.value = "Stopped"
+                _statusMessage.value = "已停止 · 内存已释放"
             }
         }
     }
@@ -244,16 +243,23 @@ class EngineClientController(
     fun startServer() {
         val cur = _settings.value
         if (cur.selectedModelPath.isBlank()) {
-            _statusMessage.value = "Select a local GGUF model first"
+            _statusMessage.value = "请先选择一个本地 GGUF 模型"
             return
         }
         if (cur.apiKey.trim().length < 8) {
-            _statusMessage.value = "API key must be at least 8 characters"
+            _statusMessage.value = "API Key 长度至少需要 8 位字符"
+            return
+        }
+
+        val selectedModel = _models.value.firstOrNull { it.primaryFilePath == cur.selectedModelPath }
+        if (selectedModel != null && !selectedModel.isCompleteShards) {
+            _statusMessage.value =
+                "分片不完整：仅找到 ${selectedModel.foundShardCount}/${selectedModel.expectedShardCount} 个文件，无法启动"
             return
         }
 
         runCatching { preferences.save(cur) }.onFailure {
-            _statusMessage.value = it.message ?: "Failed to save settings"
+            _statusMessage.value = it.message ?: "保存配置失败"
             return
         }
 
@@ -265,6 +271,12 @@ class EngineClientController(
         val bmoeDataDir = File(appContext.filesDir, "bmoe-data").apply { mkdirs() }
         val bmoeModelsDir = File(bmoeDataDir, "models").apply { mkdirs() }
 
+        val autoDevice = if (cur.engineKind == EngineKind.LLAMA_CPP) {
+            AutoHardwareScheduler.selectBestLlamaDevice(_probeResult.value)
+        } else {
+            "auto"
+        }
+
         val config = ServerLaunchConfig(
             engine = cur.engineKind,
             modelPath = cur.selectedModelPath,
@@ -274,35 +286,33 @@ class EngineClientController(
             portFilePath = portFile.absolutePath,
             bmoeDataDir = bmoeDataDir.absolutePath,
             bmoeModelsDir = bmoeModelsDir.absolutePath,
-            modelAlias = cur.modelAlias,
-            selectedDevice = cur.selectedDevice,
-            nGpuLayers = cur.nGpuLayers,
+            selectedDevice = autoDevice,
+            nGpuLayers = if (autoDevice == "none") 0 else 99,
             contextSize = cur.contextSize,
-            threads = cur.threads,
-            kvCacheType = cur.kvCacheType,
-            flashAttn = cur.flashAttn,
-            bmoeAutoPlan = cur.bmoeAutoPlan,
-            bmoeDenseMode = cur.bmoeDenseMode,
-            bmoeCacheMb = cur.bmoeCacheMb,
-            bmoePrefillDevice = cur.bmoePrefillDevice,
-            customArgsRaw = cur.customArgsRaw
+            threads = 6,
+            kvCacheType = KvCacheType.Q8_0,
+            flashAttn = FlashAttnMode.AUTO,
+            bmoeAutoPlan = true
         )
 
         val buildResult = runCatching { LaunchArgsBuilder.build(config) }.getOrElse { err ->
-            _statusMessage.value = err.message ?: "Invalid server arguments"
+            _statusMessage.value = err.message ?: "启动参数无效"
             return
         }
 
-        _launchWarnings.value = buildResult.warnings
+        val allWarnings = buildList {
+            addAll(buildResult.warnings)
+            if (selectedModel?.isOversizedNonMoe == true && cur.engineKind == EngineKind.BMOE) {
+                add("提示：该模型并非 MoE 架构且体积较大，外存流式推理速度会明显偏慢。")
+            }
+        }
+        _launchWarnings.value = allWarnings
         _logs.value = emptyList()
         _smokeTest.value = SmokeTestResult()
         _serverState.value = ServerState.STARTING
-        _statusMessage.value = "Starting ${cur.engineKind.shortLabel}…"
+        _statusMessage.value = "正在启动 ${cur.engineKind.shortLabel}…"
 
-        val modelLabel = _models.value
-            .firstOrNull { it.primaryFilePath == cur.selectedModelPath }
-            ?.displayName
-            ?: File(cur.selectedModelPath).name
+        val modelLabel = selectedModel?.displayName ?: File(cur.selectedModelPath).name
 
         val intent = Intent(appContext, EngineService::class.java).apply {
             action = EngineService.ACTION_START
@@ -318,7 +328,7 @@ class EngineClientController(
 
     fun stopServer() {
         _serverState.value = ServerState.STOPPING
-        _statusMessage.value = "Stopping engine…"
+        _statusMessage.value = "正在停止服务并回收内存…"
         if (serviceBound && serviceMessenger != null) {
             sendToService(EngineService.MSG_STOP_ENGINE)
         } else {
@@ -337,11 +347,11 @@ class EngineClientController(
             _smokeTest.value = SmokeTestResult(
                 running = false,
                 success = false,
-                summary = "Server is not running yet."
+                summary = "服务尚未运行。"
             )
             return
         }
-        _smokeTest.value = SmokeTestResult(running = true, summary = "Calling /v1/models & /v1/chat/completions…")
+        _smokeTest.value = SmokeTestResult(running = true, summary = "正在请求 /v1/models 与 /v1/chat/completions…")
 
         scope.launch(Dispatchers.IO) {
             val startMs = System.currentTimeMillis()
@@ -356,11 +366,11 @@ class EngineClientController(
                 val modelsCode = modelsConn.responseCode
                 val modelsBody = modelsConn.inputStream.bufferedReader().readText()
                 modelsConn.disconnect()
-                check(modelsCode == 200) { "/v1/models returned HTTP $modelsCode" }
+                check(modelsCode == 200) { "/v1/models 返回状态码 HTTP $modelsCode" }
 
                 val dataArr = JSONObject(modelsBody).optJSONArray("data")
                 val modelId = dataArr?.optJSONObject(0)?.optString("id")?.takeIf { it.isNotBlank() }
-                    ?: cur.modelAlias.ifBlank { "default" }
+                    ?: "default"
 
                 val payload = JSONObject().apply {
                     put("model", modelId)
@@ -394,7 +404,7 @@ class EngineClientController(
                     chatConn.errorStream?.bufferedReader()?.readText().orEmpty()
                 }
                 chatConn.disconnect()
-                check(chatCode == 200) { "/v1/chat/completions HTTP $chatCode: $chatBody" }
+                check(chatCode == 200) { "/v1/chat/completions 返回错误 HTTP $chatCode: $chatBody" }
 
                 val chatJson = JSONObject(chatBody)
                 val reply = chatJson.optJSONArray("choices")
@@ -409,14 +419,14 @@ class EngineClientController(
                     success = true,
                     modelId = modelId,
                     latencyMs = elapsed,
-                    summary = "200 OK ($elapsed ms) · model=$modelId · reply=\"${reply.take(80)}\""
+                    summary = "测试通过 200 OK ($elapsed ms) · 模型=$modelId · 返回=\"${reply.take(80)}\""
                 )
             }.getOrElse { err ->
                 SmokeTestResult(
                     running = false,
                     success = false,
                     latencyMs = System.currentTimeMillis() - startMs,
-                    summary = "Failed: ${err.message}"
+                    summary = "测试失败: ${err.message}"
                 )
             }
             _smokeTest.value = outcome

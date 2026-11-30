@@ -20,11 +20,9 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -42,9 +40,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.localapi.llmserver.data.PersistedSettings
-import com.localapi.llmserver.engine.BmoeDenseMode
+import com.localapi.llmserver.engine.AutoHardwareScheduler
 import com.localapi.llmserver.engine.EngineKind
-import com.localapi.llmserver.engine.FlashAttnMode
 import com.localapi.llmserver.engine.KvCacheType
 import com.localapi.llmserver.engine.ProbeResult
 import com.localapi.llmserver.engine.ServerState
@@ -89,11 +86,11 @@ fun ConsoleScreen(
     var editingCustomKey by remember { mutableStateOf(false) }
     var customKeyDraft by remember(settings.apiKey) { mutableStateOf(settings.apiKey) }
     var portDraft by remember(settings.port) { mutableStateOf(settings.port.toString()) }
-    var showCustomArgs by remember { mutableStateOf(settings.customArgsRaw.isNotBlank()) }
 
     val selectedModel = models.firstOrNull { it.primaryFilePath == settings.selectedModelPath }
     val isBusyOrRunning = serverState != ServerState.STOPPED && serverState != ServerState.ERROR
-    val configLocked = serverState == ServerState.STARTING || serverState == ServerState.RUNNING || serverState == ServerState.STOPPING
+    val configLocked =
+        serverState == ServerState.STARTING || serverState == ServerState.RUNNING || serverState == ServerState.STOPPING
 
     Column(
         modifier = Modifier
@@ -111,7 +108,7 @@ fun ConsoleScreen(
             )
         }
 
-        // Primary control + OpenAI client endpoint info
+        // 服务状态 + 客户端连接信息 + 一键启停
         Card(
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
         ) {
@@ -126,7 +123,7 @@ fun ConsoleScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Status: ${serverState.name}",
+                            text = "服务状态：${serverState.labelZh}",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             color = when (serverState) {
@@ -139,7 +136,7 @@ fun ConsoleScreen(
                         Text(
                             text = buildString {
                                 append(statusMessage)
-                                if (enginePid != null) append(" · PID $enginePid")
+                                if (enginePid != null) append(" · 引擎 PID $enginePid")
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -147,7 +144,19 @@ fun ConsoleScreen(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
+                    TextButton(
+                        enabled = !probingHardware && !configLocked,
+                        onClick = onRefreshProbe
+                    ) {
+                        Text(if (probingHardware) "探测中…" else "重测硬件")
+                    }
                 }
+
+                Text(
+                    text = AutoHardwareScheduler.summarizeCapabilitiesZh(probeResult),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
 
                 val baseUrl = "http://127.0.0.1:${settings.port}/v1"
                 Row(
@@ -157,7 +166,7 @@ fun ConsoleScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Loopback OpenAI Endpoint",
+                            text = "本机 OpenAI 接口地址（填入第三方客户端 Base URL）",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -168,55 +177,48 @@ fun ConsoleScreen(
                         )
                     }
                     OutlinedButton(onClick = { clipboard.setText(AnnotatedString(baseUrl)) }) {
-                        Text("Copy URL")
+                        Text("复制地址")
                     }
                 }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "API Key (Always Required)",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Text(
-                            text = if (showRawKey) settings.apiKey else maskApiKey(settings.apiKey),
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontFamily = FontFamily.Monospace,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    OutlinedButton(onClick = { clipboard.setText(AnnotatedString(settings.apiKey)) }) {
-                        Text("Copy Key")
-                    }
-                    OutlinedButton(onClick = { showRawKey = !showRawKey }) {
-                        Text(if (showRawKey) "Hide" else "Reveal")
-                    }
-                    OutlinedButton(
-                        enabled = !configLocked,
-                        onClick = onRegenerateApiKey
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "访问密钥 API Key（强制鉴权）",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = if (showRawKey) settings.apiKey else maskApiKey(settings.apiKey),
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontFamily = FontFamily.Monospace,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Text("Random")
-                    }
-                    OutlinedButton(
-                        enabled = !configLocked,
-                        onClick = {
-                            customKeyDraft = settings.apiKey
-                            editingCustomKey = true
+                        OutlinedButton(onClick = { clipboard.setText(AnnotatedString(settings.apiKey)) }) {
+                            Text("复制密钥")
                         }
-                    ) {
-                        Text("Custom")
+                        OutlinedButton(onClick = { showRawKey = !showRawKey }) {
+                            Text(if (showRawKey) "隐藏" else "显示")
+                        }
+                        OutlinedButton(
+                            enabled = !configLocked,
+                            onClick = onRegenerateApiKey
+                        ) {
+                            Text("随机重置")
+                        }
+                        OutlinedButton(
+                            enabled = !configLocked,
+                            onClick = {
+                                customKeyDraft = settings.apiKey
+                                editingCustomKey = true
+                            }
+                        ) {
+                            Text("自定义")
+                        }
                     }
                 }
 
@@ -229,7 +231,7 @@ fun ConsoleScreen(
                         Column(modifier = Modifier.padding(10.dp)) {
                             launchWarnings.forEach { warn ->
                                 Text(
-                                    text = "Note: $warn",
+                                    text = warn,
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.tertiary
                                 )
@@ -252,23 +254,26 @@ fun ConsoleScreen(
                     ) {
                         Text(
                             text = if (serverState == ServerState.STOPPING) {
-                                "Stopping Engine & Releasing RAM…"
+                                "正在停止引擎并释放全部内存…"
                             } else {
-                                "Stop Server & Free 100% RAM"
+                                "停止服务并彻底释放内存"
                             },
                             fontWeight = FontWeight.Bold
                         )
                     }
                 } else {
+                    val canStart = selectedModel != null &&
+                        selectedModel.isCompleteShards &&
+                        settings.apiKey.trim().length >= 8
                     Button(
                         onClick = onStartServer,
-                        enabled = settings.selectedModelPath.isNotBlank() && settings.apiKey.trim().length >= 8,
+                        enabled = canStart,
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(48.dp)
                     ) {
                         Text(
-                            text = "Start Pure LLM API Server",
+                            text = "启动本地 LLM API 服务",
                             fontWeight = FontWeight.Bold
                         )
                     }
@@ -276,7 +281,7 @@ fun ConsoleScreen(
             }
         }
 
-        // Hardware Probe
+        // 本地 GGUF 模型选择（无在线下载功能）
         Card(
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
         ) {
@@ -290,81 +295,16 @@ fun ConsoleScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Hardware Backends (:engine sphal probe)",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    TextButton(enabled = !probingHardware && !configLocked, onClick = onRefreshProbe) {
-                        Text(if (probingHardware) "Probing…" else "Re-probe")
-                    }
-                }
-
-                if (probeResult == null) {
-                    Text(
-                        text = if (probingHardware) "Probing NPU / OpenCL / Vulkan / CPU…" else "Probe pending",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                } else if (!probeResult.rawError.isNullOrBlank()) {
-                    Text(
-                        text = "Probe info: ${probeResult.rawError}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error
-                    )
-                } else {
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        if (probeResult.devices.isEmpty()) {
-                            Text(
-                                text = "No native device entries reported yet (check native libs in APK).",
-                                style = MaterialTheme.typography.bodySmall
-                            )
-                        }
-                        probeResult.devices.forEach { dev ->
-                            val memGb = if (dev.totalBytes > 0) {
-                                String.format(Locale.US, " · %.1f GB", dev.totalBytes / 1073741824.0)
-                            } else {
-                                ""
-                            }
-                            FilterChip(
-                                selected = dev.isHexagon || dev.isOpenCl,
-                                onClick = {},
-                                label = {
-                                    Text("${dev.name} [${dev.backend}$memGb]")
-                                }
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        // Local GGUF Model Library (Zero downloader)
-        Card(
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-        ) {
-            Column(
-                modifier = Modifier.padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "Local GGUF Models (${models.size})",
+                        text = "本地 GGUF 模型（已发现 ${models.size} 个）",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         TextButton(enabled = !configLocked, onClick = onPickFolder) {
-                            Text("+ Folder")
+                            Text("+ 添加目录")
                         }
                         TextButton(enabled = !scanningModels, onClick = onRescanModels) {
-                            Text(if (scanningModels) "Scanning…" else "Rescan")
+                            Text(if (scanningModels) "扫描中…" else "重新扫描")
                         }
                     }
                 }
@@ -385,7 +325,7 @@ fun ConsoleScreen(
 
                 if (models.isEmpty()) {
                     Text(
-                        text = "No .gguf models found in selected folders. Place GGUF files in /sdcard/Models or tap + Folder.",
+                        text = "当前目录未扫描到 .gguf 文件。请将模型放到 /sdcard/Models（多文件分片建议放在同一子文件夹下），或点击「+ 添加目录」。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -397,7 +337,6 @@ fun ConsoleScreen(
                             selected = isSelected,
                             enabled = !configLocked,
                             contextSize = settings.contextSize,
-                            kvType = settings.kvCacheType,
                             onSelect = {
                                 onUpdateSettings { prev ->
                                     prev.copy(
@@ -412,7 +351,7 @@ fun ConsoleScreen(
             }
         }
 
-        // Engine & Launch Options
+        // 精简配置：仅保留 引擎模式 / 上下文 / 端口（其余全自动协同调优）
         Card(
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
         ) {
@@ -421,12 +360,13 @@ fun ConsoleScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
-                    text = "Engine & Tuning (OnePlus 13T · 16GB)",
+                    text = "基础服务配置（硬件与采样全自动）",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold
                 )
 
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("推理引擎（选模型后自动推荐，也可手动切换）", style = MaterialTheme.typography.labelMedium)
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     EngineKind.entries.forEach { kind ->
                         FilterChip(
                             selected = settings.engineKind == kind,
@@ -435,40 +375,21 @@ fun ConsoleScreen(
                             label = { Text(kind.displayName) }
                         )
                     }
-                }
-
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    val portValid = portDraft.toIntOrNull()?.let { it in 1024..65535 } == true
-                    OutlinedTextField(
-                        value = portDraft,
-                        onValueChange = { raw ->
-                            val filtered = raw.filter { it.isDigit() }.take(5)
-                            portDraft = filtered
-                            val parsed = filtered.toIntOrNull()
-                            if (parsed != null && parsed in 1024..65535) {
-                                onUpdateSettings { it.copy(port = parsed) }
-                            }
-                        },
-                        isError = !portValid,
-                        enabled = !configLocked,
-                        label = { Text("Port (1024-65535)") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        modifier = Modifier.weight(1f)
-                    )
-                    OutlinedTextField(
-                        value = settings.modelAlias,
-                        onValueChange = { alias ->
-                            onUpdateSettings { it.copy(modelAlias = alias) }
-                        },
-                        enabled = !configLocked && settings.engineKind == EngineKind.LLAMA_CPP,
-                        label = { Text("Model Alias (opt.)") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
+                    Text(
+                        text = settings.engineKind.description,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
 
-                Text("Context Size (-c)", style = MaterialTheme.typography.labelMedium)
+                val estKvMb = selectedModel?.estimateKvCacheMb(settings.contextSize, KvCacheType.Q8_0)
+                Text(
+                    text = buildString {
+                        append("上下文长度上限（客户端聊天长度不可超过此值）")
+                        if (estKvMb != null) append(" · 约占 KV 内存 $estKvMb MB")
+                    },
+                    style = MaterialTheme.typography.labelMedium
+                )
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf(4096, 8192, 16384, 32768).forEach { ctx ->
                         FilterChip(
@@ -480,178 +401,24 @@ fun ConsoleScreen(
                     }
                 }
 
-                val estKvMb = selectedModel?.estimateKvCacheMb(settings.contextSize, settings.kvCacheType)
-                Text(
-                    text = buildString {
-                        append("KV Cache Precision (-ctk/-ctv)")
-                        if (estKvMb != null) append(" · est. $estKvMb MB")
+                val portValid = portDraft.toIntOrNull()?.let { it in 1024..65535 } == true
+                OutlinedTextField(
+                    value = portDraft,
+                    onValueChange = { raw ->
+                        val filtered = raw.filter { it.isDigit() }.take(5)
+                        portDraft = filtered
+                        val parsed = filtered.toIntOrNull()
+                        if (parsed != null && parsed in 1024..65535) {
+                            onUpdateSettings { it.copy(port = parsed) }
+                        }
                     },
-                    style = MaterialTheme.typography.labelMedium
+                    isError = !portValid,
+                    enabled = !configLocked,
+                    label = { Text("本地监听端口（1024 - 65535）") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.fillMaxWidth()
                 )
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    KvCacheType.entries.forEach { kv ->
-                        FilterChip(
-                            selected = settings.kvCacheType == kv,
-                            enabled = !configLocked,
-                            onClick = { onUpdateSettings { it.copy(kvCacheType = kv) } },
-                            label = { Text(kv.label) }
-                        )
-                    }
-                }
-
-                Text("CPU Threads (-t)", style = MaterialTheme.typography.labelMedium)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(2, 4, 6, 8).forEach { t ->
-                        FilterChip(
-                            selected = settings.threads == t,
-                            enabled = !configLocked,
-                            onClick = { onUpdateSettings { it.copy(threads = t) } },
-                            label = { Text(if (t == 6) "6 (Oryon Rec.)" else "$t") }
-                        )
-                    }
-                }
-
-                HorizontalDivider()
-
-                if (settings.engineKind == EngineKind.LLAMA_CPP) {
-                    val dynamicDevices = buildList {
-                        add("auto")
-                        probeResult?.devices
-                            ?.map { it.name }
-                            ?.filter { it.isNotBlank() && !it.equals("CPU", ignoreCase = true) }
-                            ?.distinct()
-                            ?.forEach { add(it) }
-                        if (!any { it.equals("HTP0", ignoreCase = true) }) add("HTP0")
-                        add("none")
-                    }
-                    Text("Offload Device (--device)", style = MaterialTheme.typography.labelMedium)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        dynamicDevices.forEach { dev ->
-                            val label = when {
-                                dev == "auto" -> "Auto"
-                                dev == "none" -> "CPU Only"
-                                else -> dev
-                            }
-                            FilterChip(
-                                selected = settings.selectedDevice == dev,
-                                enabled = !configLocked,
-                                onClick = {
-                                    onUpdateSettings { prev ->
-                                        prev.copy(
-                                            selectedDevice = dev,
-                                            nGpuLayers = if (dev == "none") 0 else 99
-                                        )
-                                    }
-                                },
-                                label = { Text(label) }
-                            )
-                        }
-                    }
-
-                    Text("Flash Attention (-fa)", style = MaterialTheme.typography.labelMedium)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FlashAttnMode.entries.forEach { fa ->
-                            FilterChip(
-                                selected = settings.flashAttn == fa,
-                                enabled = !configLocked,
-                                onClick = { onUpdateSettings { it.copy(flashAttn = fa) } },
-                                label = { Text(fa.label) }
-                            )
-                        }
-                    }
-                } else {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("BMOE Hardware Auto Planner (--auto)", style = MaterialTheme.typography.bodyMedium)
-                            Text(
-                                text = "Pins dense weights (O_DIRECT/AHB) & tunes MADV_FREE expert cache to fit 16GB RAM",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Switch(
-                            checked = settings.bmoeAutoPlan,
-                            enabled = !configLocked,
-                            onCheckedChange = { checked ->
-                                onUpdateSettings { it.copy(bmoeAutoPlan = checked) }
-                            }
-                        )
-                    }
-
-                    Text("Dense Weights Strategy", style = MaterialTheme.typography.labelMedium)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        BmoeDenseMode.entries.forEach { mode ->
-                            FilterChip(
-                                selected = settings.bmoeDenseMode == mode,
-                                enabled = !configLocked,
-                                onClick = { onUpdateSettings { it.copy(bmoeDenseMode = mode) } },
-                                label = { Text(mode.label) }
-                            )
-                        }
-                    }
-
-                    Text("Prefill Device (--prefill-device)", style = MaterialTheme.typography.labelMedium)
-                    val prefillOpts = buildList {
-                        add("auto")
-                        probeResult?.devices
-                            ?.map { it.name }
-                            ?.filter { it.isNotBlank() && !it.equals("CPU", ignoreCase = true) }
-                            ?.distinct()
-                            ?.forEach { add(it) }
-                        if (!any { it.equals("HTP0", ignoreCase = true) }) add("HTP0")
-                        add("none")
-                    }
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        prefillOpts.forEach { dev ->
-                            FilterChip(
-                                selected = settings.bmoePrefillDevice == dev,
-                                enabled = !configLocked,
-                                onClick = { onUpdateSettings { it.copy(bmoePrefillDevice = dev) } },
-                                label = {
-                                    Text(
-                                        when (dev) {
-                                            "auto" -> "Auto"
-                                            "none" -> "CPU Only"
-                                            else -> dev
-                                        }
-                                    )
-                                }
-                            )
-                        }
-                    }
-
-                    OutlinedTextField(
-                        value = if (settings.bmoeCacheMb == 0) "" else settings.bmoeCacheMb.toString(),
-                        onValueChange = { raw ->
-                            val mb = raw.filter { it.isDigit() }.toIntOrNull() ?: 0
-                            onUpdateSettings { it.copy(bmoeCacheMb = mb) }
-                        },
-                        enabled = !configLocked,
-                        label = { Text("Expert Cache MiB (--cache-mb, blank/0 = Auto)") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-
-                TextButton(onClick = { showCustomArgs = !showCustomArgs }) {
-                    Text(if (showCustomArgs) "Hide Custom Extra CLI Flags" else "Show Custom Extra CLI Flags")
-                }
-
-                if (showCustomArgs) {
-                    OutlinedTextField(
-                        value = settings.customArgsRaw,
-                        onValueChange = { raw -> onUpdateSettings { it.copy(customArgsRaw = raw) } },
-                        enabled = !configLocked,
-                        label = { Text("Extra Flags (host/port/auth/model remain protected)") },
-                        placeholder = { Text("--temp 0.6 --top-p 0.95") },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
             }
         }
 
@@ -661,11 +428,11 @@ fun ConsoleScreen(
     if (editingCustomKey) {
         AlertDialog(
             onDismissRequest = { editingCustomKey = false },
-            title = { Text("Custom API Key") },
+            title = { Text("自定义 API Key") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "Keyless mode is disabled. Minimum 8 characters.",
+                        text = "本服务强制开启本地密钥鉴权，长度至少 8 个字符。",
                         style = MaterialTheme.typography.bodySmall
                     )
                     OutlinedTextField(
@@ -684,12 +451,12 @@ fun ConsoleScreen(
                         editingCustomKey = false
                     }
                 ) {
-                    Text("Save")
+                    Text("保存")
                 }
             },
             dismissButton = {
                 TextButton(onClick = { editingCustomKey = false }) {
-                    Text("Cancel")
+                    Text("取消")
                 }
             }
         )
@@ -711,7 +478,7 @@ private fun PermissionsCard(
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Text(
-                text = "One-Time Setup Required",
+                text = "首次使用请完成以下授权",
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.Bold
             )
@@ -722,12 +489,12 @@ private fun PermissionsCard(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Allow reading local GGUF folders (/sdcard/Models)",
+                        text = "允许读取手机存储中的本地 GGUF 模型文件",
                         style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.weight(1f)
                     )
                     Spacer(Modifier.width(8.dp))
-                    Button(onClick = onGrantStorage) { Text("Grant") }
+                    Button(onClick = onGrantStorage) { Text("授权") }
                 }
             }
             if (!status.hasNotificationPermission) {
@@ -737,12 +504,12 @@ private fun PermissionsCard(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Allow foreground status notification (with Stop button)",
+                        text = "允许前台常驻通知（含一键停止按钮）",
                         style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.weight(1f)
                     )
                     Spacer(Modifier.width(8.dp))
-                    Button(onClick = onGrantNotifications) { Text("Allow") }
+                    Button(onClick = onGrantNotifications) { Text("允许") }
                 }
             }
             if (!status.isBatteryExempt) {
@@ -752,12 +519,12 @@ private fun PermissionsCard(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Exempt from ColorOS background freeze while serving",
+                        text = "加入 ColorOS 电池优化白名单（防止切去客户端时被冻结）",
                         style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.weight(1f)
                     )
                     Spacer(Modifier.width(8.dp))
-                    Button(onClick = onGrantBattery) { Text("Exempt") }
+                    Button(onClick = onGrantBattery) { Text("去设置") }
                 }
             }
         }
@@ -770,11 +537,10 @@ private fun ModelRowCard(
     selected: Boolean,
     enabled: Boolean,
     contextSize: Int,
-    kvType: KvCacheType,
     onSelect: () -> Unit
 ) {
     val sizeGb = String.format(Locale.US, "%.2f GB", model.totalSizeBytes / 1073741824.0)
-    val estKvMb = model.estimateKvCacheMb(contextSize, kvType)
+    val estKvMb = model.estimateKvCacheMb(contextSize, KvCacheType.Q8_0)
 
     Card(
         onClick = { if (enabled) onSelect() },
@@ -816,16 +582,35 @@ private fun ModelRowCard(
             val metaParts = buildList {
                 add(model.architecture)
                 add(model.quantizationLabel)
-                if (model.isMoe) add("MoE ${model.expertCount}E/${model.expertUsedCount ?: "?"}A")
-                if (model.shardCount > 1) add("${model.shardCount} shards")
-                if (estKvMb != null) add("KV~${estKvMb}MB")
-                add("Rec: ${model.recommendedEngine.shortLabel}")
+                if (model.isMoe) {
+                    add("MoE(${model.expertCount}专家/${model.expertUsedCount ?: "?"}激活)")
+                } else {
+                    add("稠密模型")
+                }
+                if (model.isMultiFile) {
+                    add("多分片 ${model.foundShardCount}/${model.expectedShardCount}")
+                }
+                if (estKvMb != null) add("KV约${estKvMb}MB")
+                add("推荐:${model.recommendedEngine.shortLabel}")
             }
             Text(
                 text = metaParts.joinToString(" · "),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+            if (!model.isCompleteShards) {
+                Text(
+                    text = "⚠ 分片不完整：仅找到 ${model.foundShardCount}/${model.expectedShardCount} 个文件，请补全分片",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.error
+                )
+            } else if (model.isOversizedNonMoe) {
+                Text(
+                    text = "⚠ 非 MoE 超大稠密模型在 16GB 手机流式运行会非常慢",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.tertiary
+                )
+            }
             Text(
                 text = File(model.primaryFilePath).parent.orEmpty(),
                 style = MaterialTheme.typography.labelSmall,

@@ -17,101 +17,39 @@ object LogRedactor {
     }
 }
 
-object CustomArgsParser {
-    data class ParseResult(
-        val acceptedArgs: List<String>,
-        val strippedProtectedFlags: List<String>
-    )
+object AutoHardwareScheduler {
+    /**
+     * Resolves best llama-server offload device automatically from probed :engine devices.
+     * Priority: Hexagon NPU (HTP*) -> Adreno OpenCL -> Vulkan -> CPU auto fallback.
+     * Note: llama.cpp automatically falls back any unsupported ops to CPU for cooperative execution.
+     */
+    fun selectBestLlamaDevice(probeResult: ProbeResult?): String {
+        val devs = probeResult?.devices.orEmpty()
+        val hexagon = devs.firstOrNull { it.isHexagon }
+        if (hexagon != null) return hexagon.name
 
-    private val protectedValueFlags = setOf(
-        "--host", "--port", "--port-file", "--api-key", "--api-key-file",
-        "-m", "--model", "--ui-dir", "--data-dir", "--models-dir", "--parent-pid"
-    )
+        val openCl = devs.firstOrNull { it.isOpenCl }
+        if (openCl != null) return openCl.name
 
-    private val protectedBooleanFlags = setOf(
-        "-h", "--help", "--version", "--no-api-key", "--no-auth", "--open"
-    )
+        val vulkan = devs.firstOrNull { it.isVulkan }
+        if (vulkan != null) return vulkan.name
 
-    fun tokenize(raw: String): List<String> {
-        val tokens = mutableListOf<String>()
-        val current = StringBuilder()
-        var inSingle = false
-        var inDouble = false
-        var escaping = false
-        var hasToken = false
-
-        for (ch in raw) {
-            when {
-                escaping -> {
-                    current.append(ch)
-                    escaping = false
-                    hasToken = true
-                }
-                ch == '\\' && !inSingle -> {
-                    escaping = true
-                    hasToken = true
-                }
-                ch == '\'' && !inDouble -> {
-                    inSingle = !inSingle
-                    hasToken = true
-                }
-                ch == '"' && !inSingle -> {
-                    inDouble = !inDouble
-                    hasToken = true
-                }
-                ch.isWhitespace() && !inSingle && !inDouble -> {
-                    if (hasToken) {
-                        tokens += current.toString()
-                        current.setLength(0)
-                        hasToken = false
-                    }
-                }
-                else -> {
-                    current.append(ch)
-                    hasToken = true
-                }
-            }
-        }
-        if (escaping) {
-            throw IllegalArgumentException("Trailing backslash in custom arguments")
-        }
-        if (inSingle || inDouble) {
-            throw IllegalArgumentException("Unclosed quote in custom arguments")
-        }
-        if (hasToken) {
-            tokens += current.toString()
-        }
-        return tokens
+        return "auto"
     }
 
-    fun parseAndSanitize(raw: String): ParseResult {
-        if (raw.isBlank()) return ParseResult(emptyList(), emptyList())
-        val rawTokens = tokenize(raw)
-        val accepted = mutableListOf<String>()
-        val stripped = mutableListOf<String>()
-
-        var i = 0
-        while (i < rawTokens.size) {
-            val token = rawTokens[i]
-            val flagName = token.substringBefore('=')
-            val hasInlineEquals = token.contains('=')
-
-            when {
-                flagName in protectedBooleanFlags -> {
-                    stripped += flagName
-                    i++
-                }
-                flagName in protectedValueFlags -> {
-                    stripped += flagName
-                    i += if (hasInlineEquals || i + 1 >= rawTokens.size) 1 else 2
-                }
-                else -> {
-                    accepted += token
-                    i++
-                }
-            }
+    fun summarizeCapabilitiesZh(probeResult: ProbeResult?): String {
+        if (probeResult == null) return "正在探测硬件加速能力…"
+        if (!probeResult.rawError.isNullOrBlank()) return "硬件探测受限：${probeResult.rawError}"
+        val parts = mutableListOf<String>()
+        if (probeResult.devices.any { it.isHexagon }) parts += "Hexagon NPU"
+        if (probeResult.devices.any { it.isOpenCl }) parts += "Adreno OpenCL GPU"
+        if (probeResult.devices.any { it.isVulkan }) parts += "Vulkan GPU"
+        if (probeResult.devices.any { it.type.equals("CPU", ignoreCase = true) }) parts += "Oryon CPU"
+        return if (parts.isEmpty()) {
+            "未识别到可用原生加速设备"
+        } else {
+            "已就绪（自动协同）：${parts.joinToString(" + ")}"
         }
-        return ParseResult(accepted, stripped)
     }
 }
 
@@ -123,42 +61,35 @@ object LaunchArgsBuilder {
     )
 
     fun build(config: ServerLaunchConfig): BuildResult {
-        require(config.modelPath.isNotBlank()) { "Model path must not be blank" }
-        require(config.port in 1024..65535) { "Port must be between 1024 and 65535" }
-        require(config.apiKey.trim().length >= 8) { "API key is required (at least 8 characters)" }
-        require(config.apiKeyFilePath.isNotBlank()) { "API key file path must not be blank" }
-        require(config.contextSize >= 256) { "Context size must be >= 256" }
-        require(config.threads in 1..64) { "Threads must be between 1 and 64" }
+        require(config.modelPath.isNotBlank()) { "请先选择本地 GGUF 模型" }
+        require(config.port in 1024..65535) { "端口范围必须在 1024 到 65535 之间" }
+        require(config.apiKey.trim().length >= 8) { "必须设置至少 8 位的 API Key" }
+        require(config.apiKeyFilePath.isNotBlank()) { "API Key 密钥文件路径不能为空" }
+        require(config.contextSize >= 256) { "上下文长度必须不小于 256" }
+        require(config.threads in 1..64) { "线程数必须在 1 到 64 之间" }
 
         val warnings = mutableListOf<String>()
-        val customParsed = CustomArgsParser.parseAndSanitize(config.customArgsRaw)
-        if (customParsed.strippedProtectedFlags.isNotEmpty()) {
-            warnings += "Ignored protected flag(s): ${customParsed.strippedProtectedFlags.joinToString(", ")}"
-        }
 
-        val effectiveDeviceForHtpCheck = when (config.engine) {
-            EngineKind.LLAMA_CPP -> config.selectedDevice
-            EngineKind.BMOE -> config.bmoePrefillDevice
-        }
-
-        // Hexagon HTP DSP backends fail or corrupt quantized V Q4_0 KV buffers; clamp safely to Q8_0.
+        // Always keep KV cache HTP-safe (clamp Q4_0 -> Q8_0 when Hexagon HTP may run).
         var effectiveKv = config.kvCacheType
-        if (effectiveDeviceForHtpCheck.startsWith("HTP", ignoreCase = true) && effectiveKv == KvCacheType.Q4_0) {
+        val mayUseHexagon = config.engine == EngineKind.BMOE ||
+            config.selectedDevice.startsWith("HTP", ignoreCase = true) ||
+            config.selectedDevice.equals("auto", ignoreCase = true)
+        if (mayUseHexagon && effectiveKv == KvCacheType.Q4_0) {
             effectiveKv = KvCacheType.Q8_0
-            warnings += "Hexagon NPU does not safely support Q4_0 KV cache; clamped to Q8_0."
+            warnings += "已自动将 KV 缓存精度锁定为 Q8_0，确保 Hexagon NPU 稳定运行。"
         }
 
         val args = when (config.engine) {
-            EngineKind.LLAMA_CPP -> buildLlamaArgs(config, effectiveKv, customParsed.acceptedArgs)
-            EngineKind.BMOE -> buildBmoeArgs(config, effectiveKv, customParsed.acceptedArgs)
+            EngineKind.LLAMA_CPP -> buildLlamaArgs(config, effectiveKv)
+            EngineKind.BMOE -> buildBmoeArgs(config, effectiveKv)
         }
         return BuildResult(args, effectiveKv, warnings)
     }
 
     private fun buildLlamaArgs(
         config: ServerLaunchConfig,
-        effectiveKv: KvCacheType,
-        customArgs: List<String>
+        effectiveKv: KvCacheType
     ): List<String> {
         val args = mutableListOf(
             "-m", config.modelPath,
@@ -173,10 +104,6 @@ object LaunchArgsBuilder {
             "-ctv", effectiveKv.cliValue
         )
 
-        if (config.modelAlias.isNotBlank()) {
-            args += listOf("--alias", config.modelAlias.trim())
-        }
-
         val dev = config.selectedDevice.trim()
         when {
             dev.equals("none", ignoreCase = true) -> {
@@ -189,21 +116,18 @@ object LaunchArgsBuilder {
                 args += listOf("-ngl", config.nGpuLayers.coerceAtLeast(0).toString())
             }
         }
-
-        args += customArgs
         return args
     }
 
     private fun buildBmoeArgs(
         config: ServerLaunchConfig,
-        effectiveKv: KvCacheType,
-        customArgs: List<String>
+        effectiveKv: KvCacheType
     ): List<String> {
-        require(config.portFilePath.isNotBlank()) { "Port file path is required for bmoe-server" }
-        require(config.bmoeDataDir.isNotBlank()) { "bmoe data directory is required" }
-        require(config.bmoeModelsDir.isNotBlank()) { "bmoe models directory is required" }
+        require(config.portFilePath.isNotBlank()) { "bmoe-server 缺少 port-file 路径" }
+        require(config.bmoeDataDir.isNotBlank()) { "bmoe-server 缺少数据目录" }
+        require(config.bmoeModelsDir.isNotBlank()) { "bmoe-server 缺少模型目录" }
 
-        val args = mutableListOf(
+        return listOf(
             "-m", config.modelPath,
             "--host", "127.0.0.1",
             "--port", config.port.toString(),
@@ -221,19 +145,5 @@ object LaunchArgsBuilder {
             "-ctk", effectiveKv.cliValue,
             "-ctv", effectiveKv.cliValue
         )
-
-        if (config.bmoeDenseMode != BmoeDenseMode.AUTO) {
-            args += listOf("--dense-weights", config.bmoeDenseMode.cliValue)
-        }
-        if (config.bmoeCacheMb > 0) {
-            args += listOf("--cache-mb", config.bmoeCacheMb.toString())
-        }
-        val prefill = config.bmoePrefillDevice.trim()
-        if (prefill.isNotEmpty() && !prefill.equals("auto", ignoreCase = true)) {
-            args += listOf("--prefill-device", prefill)
-        }
-
-        args += customArgs
-        return args
     }
 }

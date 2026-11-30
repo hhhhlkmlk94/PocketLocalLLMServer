@@ -6,7 +6,7 @@ import android.provider.DocumentsContract
 import java.io.File
 
 object LocalModelScanner {
-    private const val MAX_SCAN_DEPTH = 3
+    private const val MAX_SCAN_DEPTH = 4
 
     fun defaultScanFolders(): List<String> {
         val extRoot = Environment.getExternalStorageDirectory()
@@ -73,11 +73,13 @@ object LocalModelScanner {
             val sorted = shards.sortedBy { GgufInspector.parseSplitShard(it.name)?.index ?: Int.MAX_VALUE }
             val first = sorted.first()
             val totalSize = sorted.sumOf { it.length() }
-            val shardCount = maxOf(
-                sorted.size,
-                GgufInspector.parseSplitShard(first.name)?.total ?: sorted.size
+            val expectedTotal = GgufInspector.parseSplitShard(first.name)?.total ?: sorted.size
+            results += GgufInspector.inspectFile(
+                file = first,
+                allShardsTotalBytes = totalSize,
+                foundShardCount = sorted.size,
+                expectedShardCount = expectedTotal
             )
-            results += GgufInspector.inspectFile(first, allShardsTotalBytes = totalSize, shardCount = shardCount)
         }
 
         return results.sortedBy { it.displayName.lowercase() }

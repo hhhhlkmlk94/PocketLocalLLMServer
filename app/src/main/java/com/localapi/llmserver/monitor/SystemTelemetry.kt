@@ -96,16 +96,16 @@ object SystemTelemetry {
     }
 
     private fun readThermalStatus(context: Context): String {
-        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return "Unknown"
+        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return "未知"
         return when (pm.currentThermalStatus) {
-            PowerManager.THERMAL_STATUS_NONE -> "Normal"
-            PowerManager.THERMAL_STATUS_LIGHT -> "Light"
-            PowerManager.THERMAL_STATUS_MODERATE -> "Moderate"
-            PowerManager.THERMAL_STATUS_SEVERE -> "Severe"
-            PowerManager.THERMAL_STATUS_CRITICAL -> "Critical"
-            PowerManager.THERMAL_STATUS_EMERGENCY -> "Emergency"
-            PowerManager.THERMAL_STATUS_SHUTDOWN -> "Shutdown"
-            else -> if (Build.VERSION.SDK_INT >= 30) "Status(${pm.currentThermalStatus})" else "Normal"
+            PowerManager.THERMAL_STATUS_NONE -> "正常"
+            PowerManager.THERMAL_STATUS_LIGHT -> "轻度发热"
+            PowerManager.THERMAL_STATUS_MODERATE -> "中度温控"
+            PowerManager.THERMAL_STATUS_SEVERE -> "较高温度（限频）"
+            PowerManager.THERMAL_STATUS_CRITICAL -> "严重过热"
+            PowerManager.THERMAL_STATUS_EMERGENCY -> "紧急过热"
+            PowerManager.THERMAL_STATUS_SHUTDOWN -> "关机保护阈值"
+            else -> if (Build.VERSION.SDK_INT >= 30) "状态(${pm.currentThermalStatus})" else "正常"
         }
     }
 }

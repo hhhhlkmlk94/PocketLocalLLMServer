@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">PocketLocalLLMServer</string>
-    <string name="channel_engine_name">Local API Engine</string>
-    <string name="channel_engine_desc">Keeps local OpenAI API inference running while active</string>
-    <string name="notif_action_stop">Stop Engine</string>
+    <string name="app_name">本地大模型 API 服务</string>
+    <string name="channel_engine_name">本地推理引擎服务</string>
+    <string name="channel_engine_desc">在前台保活本地 OpenAI 兼容文本推理服务</string>
+    <string name="notif_action_stop">停止并释放内存</string>
 </resources>

@@ -66,7 +66,7 @@ class MainActivity : ComponentActivity() {
         } else {
             Toast.makeText(
                 this,
-                "Please select a folder on phone internal storage (/sdcard).",
+                "请选择手机内置存储（/sdcard）下的文件夹。",
                 Toast.LENGTH_LONG
             ).show()
         }
@@ -119,7 +119,7 @@ class MainActivity : ComponentActivity() {
                 Scaffold(
                     topBar = {
                         TopAppBar(
-                            title = { Text("PocketLocalLLMServer") }
+                            title = { Text("本地大模型 API 服务") }
                         )
                     },
                     bottomBar = {
@@ -127,14 +127,14 @@ class MainActivity : ComponentActivity() {
                             NavigationBarItem(
                                 selected = selectedTab == 0,
                                 onClick = { selectedTab = 0 },
-                                icon = { Text("API") },
-                                label = { Text("Console") }
+                                icon = { Text("服务") },
+                                label = { Text("控制台") }
                             )
                             NavigationBarItem(
                                 selected = selectedTab == 1,
                                 onClick = { selectedTab = 1 },
-                                icon = { Text("LOG") },
-                                label = { Text("Monitor & Logs") }
+                                icon = { Text("监控") },
+                                label = { Text("状态与日志") }
                             )
                         }
                     }

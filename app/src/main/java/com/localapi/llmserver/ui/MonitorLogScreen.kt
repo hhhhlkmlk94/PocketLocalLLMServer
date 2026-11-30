@@ -53,7 +53,7 @@ fun MonitorLogScreen(
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Memory & Thermal Telemetry
+        // 系统内存与温控遥测
         Card(
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
         ) {
@@ -62,7 +62,7 @@ fun MonitorLogScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
-                    text = "System Memory & Thermal Telemetry",
+                    text = "系统内存与温控监控",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold
                 )
@@ -75,7 +75,7 @@ fun MonitorLogScreen(
                 Text(
                     text = String.format(
                         Locale.US,
-                        "Device RAM: %.1f / %.1f GB (Available %.1f GB)",
+                        "物理内存: 已用 %.1f / 总计 %.1f GB（可用 %.1f GB）",
                         telemetry.usedRamMb / 1024.0,
                         telemetry.totalRamMb / 1024.0,
                         telemetry.availableRamMb / 1024.0
@@ -92,7 +92,7 @@ fun MonitorLogScreen(
                     Text(
                         text = String.format(
                             Locale.US,
-                            "ZRAM Swap: %.1f / %.1f GB",
+                            "ZRAM 压缩交换区: %.1f / %.1f GB",
                             telemetry.zramUsedMb / 1024.0,
                             telemetry.zramTotalMb / 1024.0
                         ),
@@ -109,13 +109,13 @@ fun MonitorLogScreen(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     val rssText = if (telemetry.enginePid != null && telemetry.engineRssMb != null) {
-                        "RSS ${telemetry.engineRssMb} MB (Swap ${telemetry.engineSwapMb ?: 0} MB)"
+                        "RSS ${telemetry.engineRssMb} MB（Swap ${telemetry.engineSwapMb ?: 0} MB）"
                     } else {
-                        "0 MB (Stopped)"
+                        "0 MB（进程已退出）"
                     }
                     Column {
                         Text(
-                            text = ":engine Process RAM",
+                            text = ":engine 推理进程内存",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -127,7 +127,7 @@ fun MonitorLogScreen(
                     }
                     Column(horizontalAlignment = Alignment.End) {
                         Text(
-                            text = "Thermal Status",
+                            text = "温控状态",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -146,7 +146,7 @@ fun MonitorLogScreen(
             }
         }
 
-        // OpenAI API Smoke Test
+        // 本机 OpenAI API 闭环自测
         Card(
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
         ) {
@@ -155,12 +155,12 @@ fun MonitorLogScreen(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
-                    text = "Local OpenAI API Self-Test",
+                    text = "OpenAI 接口回环自测",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold
                 )
                 Text(
-                    text = "Verifies GET /v1/models and POST /v1/chat/completions on http://127.0.0.1:$port/v1 with Bearer Key.",
+                    text = "携带 Bearer Key 自动验证 http://127.0.0.1:$port/v1/models 与 /v1/chat/completions 是否可用。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -170,7 +170,7 @@ fun MonitorLogScreen(
                     onClick = onRunSmokeTest,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text(if (smokeTest.running) "Testing Loopback OpenAI API…" else "Run /v1/chat/completions Smoke Test")
+                    Text(if (smokeTest.running) "正在请求本地 API…" else "运行 /v1/chat/completions 连通测试")
                 }
 
                 if (smokeTest.summary.isNotBlank()) {
@@ -188,7 +188,7 @@ fun MonitorLogScreen(
             }
         }
 
-        // Redacted Native Logs
+        // 原生日志输出（已脱敏）
         Card(
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
         ) {
@@ -202,7 +202,7 @@ fun MonitorLogScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Native Logs (${logs.size} lines · Keys Redacted)",
+                        text = "原生引擎日志（${logs.size} 行 · 已脱敏）",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold
                     )
@@ -211,10 +211,10 @@ fun MonitorLogScreen(
                             enabled = logs.isNotEmpty(),
                             onClick = { clipboard.setText(AnnotatedString(logs.joinToString("\n"))) }
                         ) {
-                            Text("Copy")
+                            Text("复制")
                         }
                         TextButton(enabled = logs.isNotEmpty(), onClick = onClearLogs) {
-                            Text("Clear")
+                            Text("清空")
                         }
                     }
                 }
@@ -227,7 +227,7 @@ fun MonitorLogScreen(
                     SelectionContainer {
                         Text(
                             text = if (logs.isEmpty()) {
-                                "[No engine output yet. Start server to stream live stdout/stderr.]"
+                                "[暂无引擎输出，启动服务后会实时显示日志。]"
                             } else {
                                 logs.joinToString("\n")
                             },

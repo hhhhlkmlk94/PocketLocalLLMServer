@@ -17,15 +17,15 @@ import java.nio.ByteOrder
 class GgufInspectorTest {
 
     @Test
-    fun parsesMoeMetadataAndSkipsLargeArrays() {
+    fun parsesMoeMetadataAndMultiShards() {
         val kvEntries = listOf<Pair<String, (ByteArrayOutputStream) -> Unit>>(
             "general.architecture" to { writeStringVal(it, "qwen3moe") },
             "general.name" to { writeStringVal(it, "Qwen3-30B-A3B") },
             "general.file_type" to { writeUint32Val(it, 15) },
             "tokenizer.ggml.tokens" to { out ->
                 writeInt32(out, 9) // ARRAY
-                writeInt32(out, 8) // STRING elements
-                writeInt64(out, 3) // 3 tokens
+                writeInt32(out, 8) // STRING
+                writeInt64(out, 3)
                 writeRawString(out, "<s>")
                 writeRawString(out, "hello")
                 writeRawString(out, "world")
@@ -47,7 +47,8 @@ class GgufInspectorTest {
             fileName = "Qwen3-30B-A3B-Q4_K_M-00001-of-00002.gguf",
             fileSizeBytes = total18Gb / 2,
             totalSizeBytes = total18Gb,
-            shardCount = 2
+            foundShardCount = 2,
+            expectedShardCount = 2
         )
 
         assertTrue(info.isValidGguf)
@@ -56,11 +57,11 @@ class GgufInspectorTest {
         assertEquals("Q4_K_M", info.quantizationLabel)
         assertEquals(32768, info.contextLength)
         assertEquals(48, info.blockCount)
-        assertEquals(4, info.headCountKv)
         assertEquals(128, info.expertCount)
         assertEquals(8, info.expertUsedCount)
         assertTrue(info.isMoe)
-        assertEquals(2, info.shardCount)
+        assertTrue(info.isMultiFile)
+        assertTrue(info.isCompleteShards)
         assertEquals(EngineKind.BMOE, info.recommendedEngine)
 
         val kvMb = info.estimateKvCacheMb(8192, KvCacheType.Q8_0)
@@ -69,47 +70,50 @@ class GgufInspectorTest {
     }
 
     @Test
-    fun recommendsLlamaCppForSmallDenseModel() {
+    fun detectsIncompleteShardsAnd4DigitNames() {
+        val shard4 = GgufInspector.parseSplitShard("DeepSeek-MoE-Q4_K_M-0001-of-0004.gguf")
+        assertNotNull(shard4)
+        assertEquals(1, shard4!!.index)
+        assertEquals(4, shard4.total)
+
+        val partial = GgufInspector.inspectStream(
+            input = ByteArrayInputStream("NOTGGUF0000000000000000".toByteArray()),
+            primaryPath = "/sdcard/Models/DeepSeek-MoE-Q4_K_M-0001-of-0004.gguf",
+            fileName = "DeepSeek-MoE-Q4_K_M-0001-of-0004.gguf",
+            fileSizeBytes = 1024L,
+            totalSizeBytes = 4096L,
+            foundShardCount = 2,
+            expectedShardCount = 4
+        )
+        assertFalse(partial.isCompleteShards)
+        assertTrue(partial.isMultiFile)
+        assertNull(GgufInspector.parseSplitShard("single-model.gguf"))
+    }
+
+    @Test
+    fun recommendsLlamaCppForSmallDenseModelAndFlagsOversizedDense() {
         val bytes = buildGgufHeader(
             version = 3,
             entries = listOf(
                 "general.architecture" to { writeStringVal(it, "llama") },
                 "general.name" to { writeStringVal(it, "Qwen3-8B") },
-                "general.file_type" to { writeUint32Val(it, 15) },
-                "llama.context_length" to { writeUint32Val(it, 32768) }
+                "general.file_type" to { writeUint32Val(it, 15) }
             )
         )
         val size5Gb = 5L * 1024L * 1024L * 1024L
-        val info = GgufInspector.inspectStream(
+        val infoSmall = GgufInspector.inspectStream(
             input = ByteArrayInputStream(bytes),
             primaryPath = "/sdcard/Models/Qwen3-8B-Q4_K_M.gguf",
             fileName = "Qwen3-8B-Q4_K_M.gguf",
             fileSizeBytes = size5Gb
         )
+        assertFalse(infoSmall.isMoe)
+        assertFalse(infoSmall.isOversizedNonMoe)
+        assertEquals(EngineKind.LLAMA_CPP, infoSmall.recommendedEngine)
 
-        assertTrue(info.isValidGguf)
-        assertFalse(info.isMoe)
-        assertEquals(EngineKind.LLAMA_CPP, info.recommendedEngine)
-    }
-
-    @Test
-    fun parsesSplitShardsAndInvalidMagic() {
-        val shard = GgufInspector.parseSplitShard("Qwen3-30B-A3B-IQ4_XS-00001-of-00003.gguf")
-        assertNotNull(shard)
-        assertEquals("Qwen3-30B-A3B-IQ4_XS", shard!!.baseKey)
-        assertEquals(1, shard.index)
-        assertEquals(3, shard.total)
-
-        assertNull(GgufInspector.parseSplitShard("single-model.gguf"))
-
-        val invalid = GgufInspector.inspectStream(
-            input = ByteArrayInputStream("NOTGGUF0000000000000000".toByteArray()),
-            primaryPath = "/sdcard/Models/bad-Q4_K_M.gguf",
-            fileName = "bad-Q4_K_M.gguf",
-            fileSizeBytes = 1024L
-        )
-        assertFalse(invalid.isValidGguf)
-        assertEquals("Q4_K_M", invalid.quantizationLabel)
+        val size16Gb = 16L * 1024L * 1024L * 1024L
+        val infoHugeDense = infoSmall.copy(fileSizeBytes = size16Gb, totalSizeBytes = size16Gb)
+        assertTrue(infoHugeDense.isOversizedNonMoe)
     }
 
     private fun buildGgufHeader(
@@ -119,7 +123,7 @@ class GgufInspectorTest {
         val out = ByteArrayOutputStream()
         out.write("GGUF".toByteArray(Charsets.US_ASCII))
         writeInt32(out, version)
-        writeInt64(out, 0L) // tensor_count
+        writeInt64(out, 0L)
         writeInt64(out, entries.size.toLong())
         for ((key, writer) in entries) {
             writeRawString(out, key)

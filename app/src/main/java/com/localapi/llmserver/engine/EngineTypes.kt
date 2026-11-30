@@ -1,8 +1,23 @@
 package com.localapi.llmserver.engine
 
-enum class EngineKind(val id: String, val displayName: String, val shortLabel: String) {
-    LLAMA_CPP("llama_cpp", "llama-server (NPU / GPU / CPU)", "llama-server"),
-    BMOE("bmoe", "bmoe-server (MoE Streaming >16GB)", "bmoe-server");
+enum class EngineKind(
+    val id: String,
+    val displayName: String,
+    val shortLabel: String,
+    val description: String
+) {
+    LLAMA_CPP(
+        id = "llama_cpp",
+        displayName = "llama-server（手机常规/轻量模型）",
+        shortLabel = "llama-server",
+        description = "全量常驻内存，自动协同 Hexagon NPU / Adreno GPU / CPU"
+    ),
+    BMOE(
+        id = "bmoe",
+        displayName = "bmoe-server（电脑端 MoE 大模型）",
+        shortLabel = "bmoe-server",
+        description = "面向多文件超内存 MoE 模型：自动规划缓存 + NPU 预填充 / CPU 流式解码"
+    );
 
     companion object {
         fun fromId(id: String?): EngineKind = entries.firstOrNull { it.id == id } ?: LLAMA_CPP
@@ -10,34 +25,26 @@ enum class EngineKind(val id: String, val displayName: String, val shortLabel: S
 }
 
 enum class KvCacheType(val cliValue: String, val label: String, val bytesPerElement: Double) {
-    F16("f16", "F16 (Max Quality)", 2.0),
-    Q8_0("q8_0", "Q8_0 (NPU Safe)", 1.0625),
-    Q4_0("q4_0", "Q4_0 (Low RAM, CPU/GPU)", 0.5625);
+    F16("f16", "F16", 2.0),
+    Q8_0("q8_0", "Q8_0", 1.0625),
+    Q4_0("q4_0", "Q4_0", 0.5625);
 
     companion object {
         fun fromCli(value: String?): KvCacheType = entries.firstOrNull { it.cliValue == value } ?: Q8_0
     }
 }
 
-enum class FlashAttnMode(val cliValue: String, val label: String) {
-    AUTO("auto", "Auto"),
-    ON("on", "On"),
-    OFF("off", "Off");
-
-    companion object {
-        fun fromCli(value: String?): FlashAttnMode = entries.firstOrNull { it.cliValue == value } ?: AUTO
-    }
+enum class FlashAttnMode(val cliValue: String) {
+    AUTO("auto"),
+    ON("on"),
+    OFF("off")
 }
 
-enum class BmoeDenseMode(val cliValue: String, val label: String) {
-    AUTO("auto", "Auto Planner"),
-    PINNED("pinned", "Pinned (O_DIRECT / AHB)"),
-    ODIRECT("odirect", "O_DIRECT"),
-    MMAP("mmap", "mmap");
-
-    companion object {
-        fun fromCli(value: String?): BmoeDenseMode = entries.firstOrNull { it.cliValue == value } ?: AUTO
-    }
+enum class BmoeDenseMode(val cliValue: String) {
+    AUTO("auto"),
+    PINNED("pinned"),
+    ODIRECT("odirect"),
+    MMAP("mmap")
 }
 
 data class HardwareDeviceInfo(
@@ -73,24 +80,19 @@ data class ServerLaunchConfig(
     val portFilePath: String,
     val bmoeDataDir: String,
     val bmoeModelsDir: String,
-    val modelAlias: String = "",
     val selectedDevice: String = "auto",
     val nGpuLayers: Int = 99,
     val contextSize: Int = 8192,
     val threads: Int = 6,
     val kvCacheType: KvCacheType = KvCacheType.Q8_0,
     val flashAttn: FlashAttnMode = FlashAttnMode.AUTO,
-    val bmoeAutoPlan: Boolean = true,
-    val bmoeDenseMode: BmoeDenseMode = BmoeDenseMode.AUTO,
-    val bmoeCacheMb: Int = 0,
-    val bmoePrefillDevice: String = "auto",
-    val customArgsRaw: String = ""
+    val bmoeAutoPlan: Boolean = true
 )
 
-enum class ServerState {
-    STOPPED,
-    STARTING,
-    RUNNING,
-    STOPPING,
-    ERROR
+enum class ServerState(val labelZh: String) {
+    STOPPED("已停止"),
+    STARTING("正在加载模型"),
+    RUNNING("运行中"),
+    STOPPING("正在释放内存"),
+    ERROR("启动异常")
 }

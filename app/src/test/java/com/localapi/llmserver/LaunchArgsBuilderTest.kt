@@ -1,10 +1,11 @@
 package com.localapi.llmserver
 
-import com.localapi.llmserver.engine.BmoeDenseMode
+import com.localapi.llmserver.engine.AutoHardwareScheduler
 import com.localapi.llmserver.engine.EngineKind
-import com.localapi.llmserver.engine.FlashAttnMode
+import com.localapi.llmserver.engine.HardwareDeviceInfo
 import com.localapi.llmserver.engine.KvCacheType
 import com.localapi.llmserver.engine.LaunchArgsBuilder
+import com.localapi.llmserver.engine.ProbeResult
 import com.localapi.llmserver.engine.ServerLaunchConfig
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -25,38 +26,48 @@ class LaunchArgsBuilderTest {
     )
 
     @Test
-    fun clampsQ4KvCacheWhenHexagonHtpSelected() {
+    fun autoSchedulerPrioritizesHexagonThenOpenClThenVulkan() {
+        val allDevs = ProbeResult(
+            registries = listOf("Hexagon", "OpenCL", "Vulkan", "CPU"),
+            devices = listOf(
+                HardwareDeviceInfo("CPU", "Oryon", "CPU", "CPU", 0, 0),
+                HardwareDeviceInfo("Vulkan0", "Adreno 830", "Vulkan", "IGPU", 0, 0),
+                HardwareDeviceInfo("GPUOpenCL", "Adreno 830", "OpenCL", "GPU", 0, 0),
+                HardwareDeviceInfo("HTP0", "Hexagon", "Hexagon", "GPU", 0, 0)
+            )
+        )
+        assertEquals("HTP0", AutoHardwareScheduler.selectBestLlamaDevice(allDevs))
+
+        val gpuOnly = allDevs.copy(devices = allDevs.devices.filterNot { it.isHexagon })
+        assertEquals("GPUOpenCL", AutoHardwareScheduler.selectBestLlamaDevice(gpuOnly))
+
+        val empty = ProbeResult(emptyList(), emptyList())
+        assertEquals("auto", AutoHardwareScheduler.selectBestLlamaDevice(empty))
+    }
+
+    @Test
+    fun clampsQ4KvCacheAndForcesLoopbackAndApiKeyFile() {
         val cfg = baseConfig(EngineKind.LLAMA_CPP).copy(
             selectedDevice = "HTP0",
-            kvCacheType = KvCacheType.Q4_0,
-            flashAttn = FlashAttnMode.ON
+            kvCacheType = KvCacheType.Q4_0
         )
         val result = LaunchArgsBuilder.build(cfg)
 
         assertEquals(KvCacheType.Q8_0, result.effectiveKvCacheType)
-        assertTrue(result.warnings.any { it.contains("Hexagon NPU") })
+        assertTrue(result.warnings.isNotEmpty())
+        assertEquals("q8_0", result.args[result.args.indexOf("-ctk") + 1])
+        assertEquals("q8_0", result.args[result.args.indexOf("-ctv") + 1])
 
-        val ctkIdx = result.args.indexOf("-ctk")
-        val ctvIdx = result.args.indexOf("-ctv")
-        assertEquals("q8_0", result.args[ctkIdx + 1])
-        assertEquals("q8_0", result.args[ctvIdx + 1])
-
-        // API key never appears directly in argv; only api-key-file is passed.
         assertFalse(result.args.contains(cfg.apiKey))
         assertTrue(result.args.contains("--api-key-file"))
-        assertTrue(result.args.contains("--host"))
         assertEquals("127.0.0.1", result.args[result.args.indexOf("--host") + 1])
         assertTrue(result.args.contains("--no-webui"))
     }
 
     @Test
-    fun buildsBmoeStreamingArgsWithChatOnlyAndStrictAuth() {
+    fun buildsBmoeStreamingArgsWithAutoPlannerAndStrictAuth() {
         val cfg = baseConfig(EngineKind.BMOE).copy(
-            bmoeAutoPlan = true,
-            bmoeDenseMode = BmoeDenseMode.PINNED,
-            bmoeCacheMb = 4096,
-            bmoePrefillDevice = "HTP0",
-            kvCacheType = KvCacheType.Q4_0
+            kvCacheType = KvCacheType.Q8_0
         )
         val result = LaunchArgsBuilder.build(cfg)
 
@@ -66,9 +77,6 @@ class LaunchArgsBuilderTest {
         assertTrue(result.args.contains("--no-isolated-probes"))
         assertTrue(result.args.contains("--autoload"))
         assertTrue(result.args.contains("--auto"))
-        assertEquals("pinned", result.args[result.args.indexOf("--dense-weights") + 1])
-        assertEquals("4096", result.args[result.args.indexOf("--cache-mb") + 1])
-        assertEquals("HTP0", result.args[result.args.indexOf("--prefill-device") + 1])
         assertFalse(result.args.contains(cfg.apiKey))
     }
 
