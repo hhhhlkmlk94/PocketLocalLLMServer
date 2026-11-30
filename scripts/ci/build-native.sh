@@ -89,6 +89,108 @@ pio_text = pio_text.replace(
     1,
 )
 pio.write_text(pio_text, encoding="utf-8")
+
+# 3) Log exact backend op distribution & CPU fallback ops once per load in llama_context::sched_reserve.
+lctx = src / "third_party" / "llama.cpp" / "src" / "llama-context.cpp"
+lctx_text = lctx.read_text(encoding="utf-8")
+if "#include <vector>" not in lctx_text:
+    assert "#include <unordered_map>" in lctx_text
+    lctx_text = lctx_text.replace("#include <unordered_map>", "#include <cstdio>\n#include <unordered_map>\n#include <vector>", 1)
+elif "#include <cstdio>" not in lctx_text:
+    assert "#include <unordered_map>" in lctx_text
+    lctx_text = lctx_text.replace("#include <unordered_map>", "#include <cstdio>\n#include <unordered_map>", 1)
+
+sched_anchor = "void llama_context::sched_reserve() {"
+assert sched_anchor in lctx_text, "Could not locate sched_reserve() in llama-context.cpp"
+helper_cpp = '''static void pocket_log_sched_summary(const char * phase, ggml_backend_sched_t sched, ggml_cgraph * gf) {
+    if (!sched || !gf) {
+        return;
+    }
+    const int n_nodes = ggml_graph_n_nodes(gf);
+    const int n_splits = ggml_backend_sched_get_n_splits(sched);
+    std::unordered_map<std::string, int> dev_counts;
+    std::unordered_map<std::string, int> cpu_ops;
+    int active_nodes = 0;
+    int cpu_nodes = 0;
+
+    for (int i = 0; i < n_nodes; ++i) {
+        struct ggml_tensor * node = ggml_graph_node(gf, i);
+        if (!node) {
+            continue;
+        }
+        ggml_backend_t be = ggml_backend_sched_get_tensor_backend(sched, node);
+        if (!be) {
+            continue;
+        }
+        ++active_nodes;
+        ggml_backend_dev_t dev = ggml_backend_get_device(be);
+        const char * dname = dev ? ggml_backend_dev_name(dev) : ggml_backend_name(be);
+        dev_counts[dname ? dname : "unknown"]++;
+        if (dev && ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_CPU) {
+            ++cpu_nodes;
+            const char * op = ggml_op_desc(node);
+            cpu_ops[op ? op : "UNKNOWN"]++;
+        }
+    }
+    if (active_nodes == 0) {
+        return;
+    }
+
+    std::vector<std::pair<std::string, int>> sorted_devs(dev_counts.begin(), dev_counts.end());
+    std::sort(sorted_devs.begin(), sorted_devs.end(), [](const auto & a, const auto & b) {
+        return a.second > b.second;
+    });
+
+    std::string summary;
+    for (size_t i = 0; i < sorted_devs.size(); ++i) {
+        if (i > 0) summary += " ";
+        char pct_buf[32];
+        std::snprintf(pct_buf, sizeof(pct_buf), "%.1f%%", 100.0 * sorted_devs[i].second / active_nodes);
+        summary += sorted_devs[i].first + "=" + std::to_string(sorted_devs[i].second) + "(" + pct_buf + ")";
+    }
+
+    std::string cpu_detail;
+    if (cpu_nodes > 0) {
+        std::vector<std::pair<std::string, int>> sorted_ops(cpu_ops.begin(), cpu_ops.end());
+        std::sort(sorted_ops.begin(), sorted_ops.end(), [](const auto & a, const auto & b) {
+            return a.second > b.second;
+        });
+        cpu_detail = " | CPU fallback ops: ";
+        const size_t limit = std::min<size_t>(sorted_ops.size(), 6);
+        for (size_t i = 0; i < limit; ++i) {
+            if (i > 0) cpu_detail += ", ";
+            cpu_detail += sorted_ops[i].first + "(" + std::to_string(sorted_ops[i].second) + ")";
+        }
+        if (sorted_ops.size() > limit) {
+            cpu_detail += ", ...";
+        }
+    } else {
+        cpu_detail = " | zero CPU fallback";
+    }
+
+    LLAMA_LOG_WARN("sched_reserve[%s]: ops=%d splits=%d | %s%s\\n",
+            phase, active_nodes, n_splits, summary.c_str(), cpu_detail.c_str());
+}
+
+'''
+lctx_text = lctx_text.replace(sched_anchor, helper_cpp + sched_anchor, 1)
+
+pp_anchor = "        graph_has_logits = get_gf_res_reserve()->get_logits() != nullptr;"
+assert pp_anchor in lctx_text, "Could not locate pp graph anchor in llama-context.cpp"
+lctx_text = lctx_text.replace(
+    pp_anchor,
+    pp_anchor + '\n        pocket_log_sched_summary("prefill", sched.get(), gf);',
+    1,
+)
+
+tg_anchor = "        n_input_tensors_tg = this->n_input_tensors;"
+assert tg_anchor in lctx_text, "Could not locate tg graph anchor in llama-context.cpp"
+lctx_text = lctx_text.replace(
+    tg_anchor,
+    tg_anchor + '\n        pocket_log_sched_summary("decode", sched.get(), gf);',
+    1,
+)
+lctx.write_text(lctx_text, encoding="utf-8")
 PY
 
 echo "==> Preparing Android Khronos OpenCL & Vulkan build deps"

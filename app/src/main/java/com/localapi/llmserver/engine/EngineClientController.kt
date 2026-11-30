@@ -110,7 +110,7 @@ class EngineClientController(
                 }
                 EngineService.EVT_LOG_LINE -> {
                     val line = b.getString(EngineService.KEY_LOG_LINE) ?: return
-                    _logs.value = (_logs.value + line).takeLast(350)
+                    _logs.value = (_logs.value + line).takeLast(800)
                 }
                 EngineService.EVT_PROBE_RESULT -> {
                     _probingHardware.value = false

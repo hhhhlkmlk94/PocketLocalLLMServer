@@ -97,6 +97,8 @@ object LaunchArgsBuilder {
             "--port", config.port.toString(),
             "--api-key-file", config.apiKeyFilePath,
             "--no-webui",
+            "--parallel", "1",
+            "-lv", "4",
             "-c", config.contextSize.toString(),
             "-t", config.threads.toString(),
             "-fa", config.flashAttn.cliValue,

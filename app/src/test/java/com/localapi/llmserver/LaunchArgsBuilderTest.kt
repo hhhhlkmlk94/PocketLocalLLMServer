@@ -62,6 +62,8 @@ class LaunchArgsBuilderTest {
         assertTrue(result.args.contains("--api-key-file"))
         assertEquals("127.0.0.1", result.args[result.args.indexOf("--host") + 1])
         assertTrue(result.args.contains("--no-webui"))
+        assertEquals("1", result.args[result.args.indexOf("--parallel") + 1])
+        assertEquals("4", result.args[result.args.indexOf("-lv") + 1])
     }
 
     @Test

@@ -71,7 +71,7 @@ class EngineService : Service() {
 
         private const val CHANNEL_ID = "local_llm_engine_channel"
         private const val NOTIF_ID = 7001
-        private const val MAX_LOG_HISTORY = 350
+        private const val MAX_LOG_HISTORY = 800
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
