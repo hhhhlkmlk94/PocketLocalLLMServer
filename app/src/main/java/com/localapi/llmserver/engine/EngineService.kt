@@ -8,6 +8,7 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.graphics.drawable.Icon
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -548,7 +549,7 @@ class EngineService : Service() {
             .setContentIntent(openIntent)
             .addAction(
                 Notification.Action.Builder(
-                    null,
+                    Icon.createWithResource(this, R.drawable.ic_stat_server),
                     getString(R.string.notif_action_stop),
                     stopIntent
                 ).build()
