@@ -1,0 +1,15 @@
+.gradle/
+.idea/
+build/
+app/build/
+local.properties
+keystore.properties
+*.jks
+*.keystore
+*.apk
+*.aab
+.cxx/
+build-native/
+app/src/main/jniLibs/
+app/src/main/assets/hexagon/
+.DS_Store
